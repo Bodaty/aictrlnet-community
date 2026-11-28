@@ -659,11 +659,10 @@ async def create_user(
     
     Requires admin privileges.
     """
-    # Check if user already exists
-    existing_user = await db.execute(
-        select(User).where(User.email == user_data.email)
-    )
-    if existing_user.scalar_one_or_none():
+    # Across every tenant: emails are unique platform-wide, and this request's
+    # session sees only its own tenant's users.
+    from core.tenant_binding import account_taken
+    if await account_taken(email=user_data.email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="User with this email already exists"

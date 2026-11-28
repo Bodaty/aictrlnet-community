@@ -13,10 +13,14 @@ from sqlalchemy import select, delete
 from fastapi import HTTPException
 
 from core.config import settings
-from core.cache import get_cache
+from core import auth_challenges
 from models.user import User
 from core.enforcement_simple import LicenseEnforcer
 from core.security import verify_password_async
+
+
+# auth_challenges kind: an enrollment waiting for its first code (keyed by user).
+MFA_ENROLLMENT_SECRET = "mfa_enrollment_secret"
 
 
 class MFAService:
@@ -97,10 +101,12 @@ class MFAService:
             "backup_codes": await self._generate_backup_codes(backup_code_count)
         }
         
-        # Store temporarily in cache
-        cache_key = f"mfa_enrollment:{user_id}"
-        cache = await get_cache()
-        await cache.set(cache_key, enrollment, expire=600)  # 10 min expiry
+        # Pending until the code is confirmed: in the database (any instance,
+        # no Redis needed), encrypted like the enrolled secret, 10 minutes.
+        await auth_challenges.put(
+            MFA_ENROLLMENT_SECRET, str(user_id), str(user_id), 600,
+            payload=self._encrypt(json.dumps(enrollment)),
+        )
         
         return {
             "qr_code": enrollment["qr_code"],
@@ -116,19 +122,20 @@ class MFAService:
     ) -> Dict[str, Any]:
         """Complete MFA enrollment by verifying TOTP code."""
         
-        # Get enrollment data from cache
-        cache_key = f"mfa_enrollment:{user_id}"
-        cache = await get_cache()
-        enrollment = await cache.get(cache_key)
-        
-        if not enrollment:
+        pending = await auth_challenges.get(MFA_ENROLLMENT_SECRET, str(user_id))
+        if not pending or not pending["payload"]:
             raise HTTPException(400, "Enrollment expired or not found")
+        enrollment = json.loads(self._decrypt(pending["payload"]))
         
         # Verify the code
         totp = pyotp.TOTP(enrollment["secret"])
         if not totp.verify(verification_code, valid_window=2):
             raise HTTPException(400, "Invalid verification code. Make sure the code is current and your device clock is synced.")
         
+        # One confirmation wins, even if two arrive at once.
+        if not await auth_challenges.consume(MFA_ENROLLMENT_SECRET, str(user_id)):
+            raise HTTPException(400, "Enrollment expired or not found")
+
         # Save to database
         user = await self.get_user(user_id)
         
@@ -166,8 +173,7 @@ class MFAService:
         await self._audit_log(user_id, "enabled", success=True)
         
         await self.db.commit()
-        await cache.delete(cache_key)
-        
+
         return {
             "backup_codes": enrollment["backup_codes"],
             "message": "MFA successfully enabled"

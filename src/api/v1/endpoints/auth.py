@@ -64,10 +64,12 @@ from core.security import (
     get_current_active_user,
 )
 from core.config import get_settings
-from core.cache import get_cache
+from core import auth_challenges
 from core.rate_limit import enforce_rate_limit, client_ip
-from core.tenant_binding import bind_request_tenant, tenant_of_account
-from core.tenant_context import DEFAULT_TENANT_ID, get_current_tenant_id
+from core.tenant_binding import account_taken, bind_request_tenant, tenant_of_account, tenant_of_user
+from services.tenant_provisioning import tenant_for_signup
+
+from core.tenant_context import get_current_tenant_id
 from core.user_utils import get_safe_attr
 import logging
 
@@ -81,6 +83,10 @@ from schemas.mfa import (
 from schemas.user import UserCreate
 
 logger = logging.getLogger(__name__)
+
+# auth_challenges kinds: the session token a sign-in returns when MFA is needed.
+MFA_SESSION = "mfa_session"
+MFA_ENROLLMENT_SESSION = "mfa_enrollment_session"
 
 
 router = APIRouter()
@@ -143,26 +149,17 @@ async def register(
         detail="We're processing a high volume of signups right now. Please try again shortly.",
     )
 
-    # Check if user already exists
-    result = await db.execute(
-        select(User).where(User.email == user_data.email)
-    )
-    if result.scalar_one_or_none():
+    # Across every tenant: the request's session sees only its own tenant's users.
+    if await account_taken(email=user_data.email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email already registered"
         )
-    
-    # Check username if provided
-    if user_data.username:
-        result = await db.execute(
-            select(User).where(User.username == user_data.username)
+    if user_data.username and await account_taken(username=user_data.username):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username already taken"
         )
-        if result.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Username already taken"
-            )
     
     # Create new user
     settings = get_settings()
@@ -174,15 +171,21 @@ async def register(
     now = datetime.utcnow()
     trial_end = now + timedelta(days=settings.TRIAL_DAYS)
     user_id = str(uuid.uuid4())
+    hashed_password = await get_password_hash_async(user_data.password)
+    # Hosted: a tenant of its own, which the user administers. Self-hosted:
+    # the default tenant, as before.
+    tenant_id = await tenant_for_signup(
+        db, owner_user_id=user_id, owner_email=user_data.email, display_name=user_data.full_name,
+    )
 
     user = User(
         id=user_id,
         email=user_data.email,
         username=user_data.username,
         full_name=user_data.full_name,
-        hashed_password=await get_password_hash_async(user_data.password),
+        hashed_password=hashed_password,
         edition="business",  # All new users start with 14-day Business trial
-        tenant_id=DEFAULT_TENANT_ID,
+        tenant_id=tenant_id,
         is_active=True,
         is_superuser=False,
         email_verified=False,
@@ -201,7 +204,7 @@ async def register(
             trial_subscription = Subscription(
                 id=str(uuid.uuid4()),
                 user_id=user_id,
-                tenant_id=DEFAULT_TENANT_ID,
+                tenant_id=tenant_id,
                 plan_id=plan.id,
                 status=SubscriptionStatus.TRIALING,
                 billing_period=BillingPeriod.MONTHLY,
@@ -375,14 +378,7 @@ async def login(
                     grace_expired = datetime.now(timezone.utc) > created + timedelta(days=mfa_grace_days)
                 if grace_expired:
                     session_token = secrets.token_urlsafe(32)
-                    session_data = {
-                        "user_id": str(user.id),
-                        "email": user.email,
-                        "tenant_id": user.tenant_id,
-                        "expires_at": (datetime.utcnow() + timedelta(minutes=10)).isoformat()
-                    }
-                    cache = await get_cache()
-                    await cache.set(f"mfa_enrollment:{session_token}", session_data, expire=600)
+                    await auth_challenges.put(MFA_ENROLLMENT_SESSION, session_token, str(user.id), 600)
                     return LoginResponse(
                         mfa_required=True,
                         mfa_enrollment_required=True,
@@ -402,21 +398,9 @@ async def login(
     if user.mfa_enabled:
         # Create temporary session
         session_token = secrets.token_urlsafe(32)
-        session_data = {
-            "user_id": str(user.id),
-            "email": user.email,
-            # The account's tenant, kept server-side: the verify step that
-            # consumes this session runs before any token says who the user is.
-            "tenant_id": user.tenant_id,
-            "expires_at": (datetime.utcnow() + timedelta(minutes=10)).isoformat()
-        }
-
-        cache = await get_cache()
-        await cache.set(
-            f"mfa_session:{session_token}",
-            session_data,
-            expire=600  # 10 minutes — enough time to open authenticator app
-        )
+        # In the database, so the verify step works on any instance and
+        # without Redis; 10 minutes is enough to open the authenticator app.
+        await auth_challenges.put(MFA_SESSION, session_token, str(user.id), 600)
 
         return LoginResponse(
             mfa_required=True,
@@ -892,11 +876,11 @@ async def refresh_access_token(
 async def _forced_enrollment_session(session_token: str, db: AsyncSession) -> dict:
     """The server-side session a sign-in stored when the tenant requires MFA,
     with the request bound to the tenant stored in it (never the client's)."""
-    cache = await get_cache()
-    session_data = await cache.get(f"mfa_enrollment:{session_token}")
+    session_data = await auth_challenges.get(MFA_ENROLLMENT_SESSION, session_token)
     if not session_data:
         raise HTTPException(401, "Sign-in session expired. Please log in again.")
-    await _bind_tenant(db, session_data.get("tenant_id"))
+    # The account's tenant, read from the user row (server-side).
+    await _bind_tenant(db, await tenant_of_user(session_data["user_id"]))
     return session_data
 
 
@@ -956,8 +940,8 @@ async def complete_forced_mfa_enrollment(
         "token_version": user.token_version or 0,
     })
 
-    cache = await get_cache()
-    await cache.delete(f"mfa_enrollment:{request.session_token}")
+    if not await auth_challenges.consume(MFA_ENROLLMENT_SESSION, request.session_token):
+        raise HTTPException(401, "Sign-in session expired. Please log in again.")
     user.last_login_at = datetime.utcnow()
     await db.commit()
 
@@ -983,13 +967,12 @@ async def verify_mfa_login(
     )
 
     # Get temporary session from login
-    cache = await get_cache()
-    session_data = await cache.get(f"mfa_session:{request.session_token}")
+    session_data = await auth_challenges.get(MFA_SESSION, request.session_token)
     if not session_data:
         raise HTTPException(401, "MFA session expired. Please log in again to get a new verification code.")
-    # The tenant the login stored with the session (server-side), not anything
+    # The account's tenant, read from the user row (server-side), not anything
     # the client sends.
-    await _bind_tenant(db, session_data.get("tenant_id"))
+    await _bind_tenant(db, await tenant_of_user(session_data["user_id"]))
 
     service = MFAService(db)
     result = await service.verify_mfa_code(
@@ -1021,8 +1004,9 @@ async def verify_mfa_login(
         "token_version": user.token_version or 0,
     })
 
-    # Clear temporary session
-    await cache.delete(f"mfa_session:{request.session_token}")
+    # The session works once: of two requests with the same code, one wins.
+    if not await auth_challenges.consume(MFA_SESSION, request.session_token):
+        raise HTTPException(401, "MFA session expired. Please log in again to get a new verification code.")
 
     # Update last login (user already fetched above)
     user.last_login_at = datetime.utcnow()

@@ -45,6 +45,30 @@ async def tenant_of_account(identifier: str) -> Optional[str]:
     return _single(tenants)
 
 
+async def account_taken(*, email: Optional[str] = None, username: Optional[str] = None) -> bool:
+    """Whether any tenant has an account with this email (or username).
+
+    Email and username are unique across all tenants, but row-level security
+    hides other tenants' users from a request's session; a check made there
+    passed and the insert then failed on the unique constraint (500).
+    """
+    from models.user import User
+
+    column, value = (User.email, email) if email is not None else (User.username, username)
+    async with get_session_maker()() as admin:
+        admin.info["is_admin"] = True
+        return (await admin.execute(select(User.id).where(column == value).limit(1))).first() is not None
+
+
+async def tenant_of_user(user_id: str) -> Optional[str]:
+    """The tenant of the user with this id (None if there is no such user)."""
+    from models.user import User
+
+    async with get_session_maker()() as admin:
+        admin.info["is_admin"] = True
+        return (await admin.execute(select(User.tenant_id).where(User.id == str(user_id)))).scalar_one_or_none()
+
+
 async def tenant_of_api_key(raw_key: str) -> Optional[str]:
     """The tenant of the user who owns this API key (None if no active key matches).
 

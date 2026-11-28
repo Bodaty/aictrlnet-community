@@ -61,6 +61,9 @@ class CheckoutRequiredError(ValueError):
     """The user has no Stripe subscription to change; they must check out first."""
 
 
+# _event_tenant: the event names a subscription and a buyer in different tenants.
+_REFUSED = object()
+
 class StripeService:
     """Service for handling Stripe payment operations.
 
@@ -283,6 +286,8 @@ class StripeService:
         user = await self.db.get(User, user_id)
         if not user:
             raise ValueError("User not found")
+        if not user.tenant_id:
+            raise ValueError("Your account has no organization; contact support to buy a plan.")
 
         # Get the pre-created Price ID from configuration
         price_id = self._get_price_id(plan, billing_period)
@@ -302,15 +307,19 @@ class StripeService:
             }],
             "success_url": f"{self.settings.FRONTEND_URL}/subscription/success?session_id={{CHECKOUT_SESSION_ID}}",
             "cancel_url": f"{self.settings.FRONTEND_URL}/subscription/cancel",
+            # The buyer's tenant on the session and the subscription, so every
+            # later webhook can be run as that tenant.
+            "client_reference_id": user.tenant_id,
             "metadata": {
                 "user_id": user_id,
                 "plan": plan,
-                "tenant_id": getattr(user, 'tenant_id', None) or f"tenant_{user_id}"
+                "tenant_id": user.tenant_id,
             },
             "subscription_data": {
                 "metadata": {
                     "user_id": user_id,
-                    "plan": plan
+                    "plan": plan,
+                    "tenant_id": user.tenant_id,
                 }
             }
         }
@@ -364,10 +373,69 @@ class StripeService:
 
         handler = handlers.get(event_type)
         if handler:
+            # A webhook carries no JWT, so its session starts as the default
+            # tenant's, where row-level security hides every other tenant's
+            # subscription: the handler would miss the buyer's row and create a
+            # second one. Run it as the buyer's tenant.
+            tenant_id = await self._event_tenant(event_type, event_data)
+            if tenant_id is _REFUSED:
+                return
+            if tenant_id:
+                from core.tenant_binding import bind_request_tenant
+                await bind_request_tenant(self.db, tenant_id)
             await handler(event_data)
             await self._stamp_last_event(event_type, event_data)
         else:
             logger.debug(f"Unhandled webhook event type: {event_type}")
+
+    async def _event_tenant(self, event_type: str, event_data: Dict[str, Any]):
+        """The tenant a Stripe event belongs to, from the database where possible.
+
+        The subscription row's tenant (found by its Stripe id) decides; else
+        the buyer's own tenant (the metadata's user_id); else the metadata's
+        tenant_id. The metadata tenant is stamped at checkout and goes stale if
+        the account later moves tenant, so it never overrides the database.
+        Returns _REFUSED when the subscription row and the buyer disagree.
+        """
+        from core.database import get_session_maker
+
+        obj = event_data or {}
+        metadata = dict(obj.get("metadata") or {})
+        if not metadata and isinstance(obj.get("subscription_details"), dict):
+            metadata = dict(obj["subscription_details"].get("metadata") or {})
+        stripe_subscription_id = (
+            obj.get("id") if event_type.startswith("customer.subscription.") else obj.get("subscription")
+        )
+        user_id = metadata.get("user_id")
+
+        async with get_session_maker()() as admin:
+            admin.info["is_admin"] = True
+            row_tenant = None
+            if stripe_subscription_id:
+                row_tenant = (await admin.execute(
+                    select(Subscription.tenant_id)
+                    .where(Subscription.stripe_subscription_id == stripe_subscription_id)
+                    .limit(1)
+                )).scalar_one_or_none()
+            user_tenant = None
+            if user_id:
+                user_tenant = (await admin.execute(
+                    select(User.tenant_id).where(User.id == str(user_id))
+                )).scalar_one_or_none()
+
+        if row_tenant and user_tenant and row_tenant != user_tenant:
+            logger.error(
+                "Refused Stripe %s for subscription %s: its row is in tenant %s but its buyer %s is in %s",
+                event_type, stripe_subscription_id, row_tenant, user_id, user_tenant,
+            )
+            return _REFUSED
+        tenant_id = row_tenant or user_tenant or metadata.get("tenant_id")
+        if metadata.get("tenant_id") and tenant_id and metadata["tenant_id"] != tenant_id:
+            logger.warning(
+                "Stripe %s for subscription %s names tenant %s; the account is in %s (moved since checkout)",
+                event_type, stripe_subscription_id, metadata["tenant_id"], tenant_id,
+            )
+        return tenant_id
 
     async def _stamp_last_event(self, event_type: str, event_data: Dict[str, Any]) -> None:
         """Record the last Stripe event processed for a subscription.
@@ -413,16 +481,9 @@ class StripeService:
             logger.info(f"Skipping checkout session {session_data.get('id')}: no user_id/plan metadata (not a platform checkout)")
             return
 
-        # Resolve tenant_id from user if not in metadata
-        if not tenant_id:
-            user_result = await self.db.execute(
-                select(User).where(User.id == user_id)
-            )
-            user_obj = user_result.scalar_one_or_none()
-            if user_obj:
-                tenant_id = user_obj.tenant_id or f"tenant_{user_id}"
-            else:
-                tenant_id = f"tenant_{user_id}"
+        # handle_webhook bound the session to the buyer's tenant; a new row goes there.
+        from core.database import session_tenant
+        tenant_id = session_tenant(self.db)
 
         stripe_subscription_id = session_data.get("subscription")
         stripe_customer_id = session_data.get("customer")
@@ -461,11 +522,9 @@ class StripeService:
 
         now = datetime.utcnow()
 
-        # Look up actual plan ID from subscription_plans table
+        # The plan by its exact name ("enterprise" must not match "enterprise_cloud").
         plan_result = await self.db.execute(
-            select(SubscriptionPlan).where(
-                SubscriptionPlan.name.ilike(f"%{plan}%")
-            ).limit(1)
+            select(SubscriptionPlan).where(SubscriptionPlan.name == plan).limit(1)
         )
         plan_record = plan_result.scalar_one_or_none()
         if not plan_record:
@@ -548,9 +607,10 @@ class StripeService:
             logger.debug(f"Subscription {stripe_subscription_id} already exists locally, skipping")
             return
 
-        # Resolve tenant_id from user
+        # handle_webhook bound the session to the buyer's tenant; a new row goes there.
+        from core.database import session_tenant
         user = await self.db.get(User, user_id)
-        tenant_id = (getattr(user, 'tenant_id', None) or f"tenant_{user_id}") if user else f"tenant_{user_id}"
+        tenant_id = session_tenant(self.db)
 
         # Map Stripe status
         stripe_status = subscription_data.get("status", "active")
@@ -581,9 +641,7 @@ class StripeService:
         plan_record = None
         if plan:
             plan_result = await self.db.execute(
-                select(SubscriptionPlan).where(
-                    SubscriptionPlan.name.ilike(f"%{plan}%")
-                ).limit(1)
+                select(SubscriptionPlan).where(SubscriptionPlan.name == plan).limit(1)
             )
             plan_record = plan_result.scalar_one_or_none()
             if plan_record:

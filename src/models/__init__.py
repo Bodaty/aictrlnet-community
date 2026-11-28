@@ -111,6 +111,7 @@ from .basic_agent import BasicAgent
 from .tenant import Tenant, TenantStatus
 from .staged_file import StagedFile
 from .channel_link import ChannelLink, ChannelLinkCode
+from .auth_challenge import AuthChallenge
 
 __all__ = [
     # Tenant model (multi-tenancy infrastructure)
@@ -206,5 +207,6 @@ __all__ = [
     "StagedFile",
     # Channel linking (account authentication for messaging platforms)
     "ChannelLink",
+    "AuthChallenge",
     "ChannelLinkCode",
 ]
