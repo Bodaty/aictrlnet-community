@@ -23,6 +23,7 @@ import os
 import threading
 import time
 from typing import Optional
+from core.tenant_context import DEFAULT_TENANT_ID
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +130,10 @@ def _principal_from(
     """Build the rate-bucket principal string.
 
     Wave 7 A10: principal is now tenant-scoped so a rogue or reused key
-    id across tenants can't share a bucket. Falls back to ``default``
+    id across tenants can't share a bucket. Falls back to ``default-tenant``
     when no tenant is present.
     """
-    tenant = tenant_id or "default"
+    tenant = tenant_id or DEFAULT_TENANT_ID
     if api_key is not None:
         return f"apikey:{tenant}:{getattr(api_key, 'id', 'unknown')}"
     if oauth_client_id:

@@ -434,24 +434,10 @@ async def enqueue_cloud_task(payload: Dict[str, Any]) -> str:
 def verify_task_request(authorization: Optional[str]) -> bool:
     """True when the request carries a Google OIDC token for the configured
     service account and audience (what Cloud Tasks sends)."""
-    if not authorization or not authorization.lower().startswith("bearer "):
-        return False
-    try:
-        from google.auth.transport import requests as google_requests
-        from google.oauth2 import id_token
-    except ImportError:  # google-auth ships with the Enterprise (Cloud Run) image only
-        logger.error("[jobs] google-auth is not installed; refusing the job callback")
-        return False
-    try:
-        claims = id_token.verify_oauth2_token(
-            authorization.split(" ", 1)[1], google_requests.Request(),
-            audience=os.environ["CONVERSATION_JOBS_TASK_URL"],
-        )
-    except Exception as exc:
-        logger.warning("[jobs] rejected a job callback: %s", exc)
-        return False
-    return (claims.get("email") == os.environ.get("CONVERSATION_JOBS_TASK_SA")
-            and bool(claims.get("email_verified")))
+    from core.google_oidc import verify_google_oidc
+
+    return verify_google_oidc(authorization, os.environ.get("CONVERSATION_JOBS_TASK_URL"),
+                              os.environ.get("CONVERSATION_JOBS_TASK_SA"))
 
 
 async def run_dispatched(payload: Dict[str, Any]) -> str:

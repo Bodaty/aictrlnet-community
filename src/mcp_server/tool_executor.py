@@ -259,7 +259,7 @@ async def execute_tool(
             result = await with_metering(
                 tool_name=tool_name,
                 args=arguments,
-                tenant_id=tenant_id or "default",
+                tenant_id=tenant_id or DEFAULT_TENANT_ID,
                 edition=plan_tier,
                 db=db,
                 handler=run_handler,
@@ -345,7 +345,7 @@ async def _enforce_compliance_if_enterprise(
         svc = MCPComplianceManager()
         compliant, reason = await svc.enforce_compliance(
             server_id=self_server.SELF_SERVER_ID,
-            tenant_id=tenant_id or "default",
+            tenant_id=tenant_id or DEFAULT_TENANT_ID,
             capability=tool_name,
             db=db,
         )
@@ -1101,7 +1101,7 @@ async def _handle_get_workflow_autonomy(
 
     resolver = CommunityAutonomyResolver(db)
     resolved = await resolver.resolve(
-        tenant_id=tenant_id or str(wf_tenant) or "default",
+        tenant_id=tenant_id or (str(wf_tenant) if wf_tenant else None) or DEFAULT_TENANT_ID,
         user_id=user_id,
         workflow_id=workflow_id,
     )
@@ -2111,7 +2111,7 @@ async def _handle_list_violations(
     from core.tenant_context import get_current_tenant_id
 
     svc = GovernanceService(db)
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     violations = await svc.list_violations(
         skip=int(arguments.get("offset", 0)),
         limit=min(int(arguments.get("limit", 100)), 1000),
@@ -4003,7 +4003,7 @@ async def _handle_get_dashboard_metrics(
         return _enterprise_pending("analytics")
 
     svc = AnalyticsService(db)
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     result = await svc.get_dashboard_metrics(tenant_id=tenant_id)
     if hasattr(result, "model_dump"):
         return result.model_dump()
@@ -4023,7 +4023,7 @@ async def _handle_get_metric_trends(
         return _enterprise_pending("analytics")
 
     svc = AnalyticsService(db)
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     method = (
         getattr(svc, "get_trend_data", None) or getattr(svc, "get_trends", None)
     )
@@ -4056,7 +4056,7 @@ async def _handle_get_audit_logs(
     except Exception:
         return _enterprise_pending("audit")
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
 
     def _parse(d):
         if not d:
@@ -4099,7 +4099,7 @@ async def _handle_get_audit_summary(
     except Exception:
         return _enterprise_pending("audit")
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     days = max(1, min(int(arguments.get("days", 7)), 90))
     result = await AuditService.get_audit_summary(
         db=db, tenant_id=tenant_id, days=days
@@ -4126,7 +4126,7 @@ async def _handle_run_compliance_check(
         return _enterprise_pending("compliance")
 
     svc = ComplianceService(db)
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     standards = arguments.get("standards") or ["SOC2"]
     scope = arguments.get("scope") or {}
 
@@ -4537,7 +4537,7 @@ async def _handle_register_mcp_server(
     # The caller's own tenant, not the request's: an OAuth client resolves the
     # request tenant to the client's tenant (mcp-dcr-public for DCR clients),
     # which is a bucket shared by every such client.
-    tenant = principal.tenant_id or get_current_tenant_id() or "default"
+    tenant = principal.tenant_id or get_current_tenant_id() or DEFAULT_TENANT_ID
     transport = arguments.get("transport", "http")
     now = time.time()
 
@@ -5707,7 +5707,7 @@ async def _handle_get_activity_timeline(
 
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     limit = min(int(arguments.get("limit", 100)), 500)
     event_types = arguments.get("event_types") or [
         "workflow_execution",
@@ -5758,7 +5758,7 @@ async def _handle_get_operations_status(
 
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     counts = {}
     for label, sql in (
         ("workflows_active", "SELECT COUNT(*) FROM workflow_executions WHERE tenant_id = :t AND status IN ('running','pending')"),
@@ -5854,7 +5854,7 @@ async def _handle_create_sla(
     from core.tenant_context import get_current_tenant_id
 
     sla_id = str(uuid.uuid4())
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     try:
         await db.execute(
             text(
@@ -5886,7 +5886,7 @@ async def _handle_list_slas(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     sql = "SELECT id, name, resource_type, metric, target_value, enabled FROM mcp_slas WHERE tenant_id = :t"
     if arguments.get("enabled_only", True):
         sql += " AND enabled = true"
@@ -5929,7 +5929,7 @@ async def _handle_get_sla_violations(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     conds = ["tenant_id = :t"]
     params: Dict[str, Any] = {"t": tenant_id}
     if "resolved" in arguments:
@@ -5957,7 +5957,7 @@ async def _handle_get_sla_metrics(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     period = arguments.get("period", "month")
     interval_map = {"day": "1 day", "week": "7 days", "month": "30 days"}
     interval = interval_map.get(period, "30 days")
@@ -6079,7 +6079,7 @@ async def _handle_list_roles(
 ) -> Dict[str, Any]:
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     rows = (await db.execute(
         text("SELECT id, name, description, is_system FROM mcp_roles WHERE tenant_id = :t"),
         {"t": tenant_id},
@@ -6123,7 +6123,7 @@ async def _handle_create_role(
     from core.tenant_context import get_current_tenant_id
 
     role_id = str(uuid.uuid4())
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     try:
         await db.execute(
             text(
@@ -6155,7 +6155,7 @@ async def _handle_grant_role(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or "default"
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
     try:
         await db.execute(
             text(
@@ -6292,7 +6292,7 @@ async def _handle_list_oauth2_clients(
         from sqlalchemy import select
         from aictrlnet_business.models.oauth2 import OAuth2Client  # type: ignore
         from core.tenant_context import get_current_tenant_id
-        tenant_id = get_current_tenant_id() or "default"
+        tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
         rows = (await db.execute(
             select(OAuth2Client).where(OAuth2Client.tenant_id == tenant_id)
         )).scalars().all()

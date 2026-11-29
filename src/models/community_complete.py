@@ -366,6 +366,7 @@ class MCPInvocation(Base, UUIDMixin, TimestampMixin):
 
     __tablename__ = "mcp_invocations"
 
+    tenant_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     tool_id: Mapped[str] = mapped_column(
         ForeignKey("mcp_tools.id"),
         nullable=False,
