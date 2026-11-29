@@ -46,11 +46,16 @@ class FileProcessNode(BaseNode):
             if not file_path and not file_id:
                 raise ValueError("Either file_id or file_path is required")
 
-            # If we have file_id but no path, resolve from staged files
-            if file_id and not file_path:
-                file_path = input_data.get("storage_path") or os.path.join(
-                    get_settings().STAGED_FILES_DIR, str(file_id)
-                )
+            # Every tenant's uploads share the staged-files directory, so a file is read only
+            # through its StagedFile row: live, owned by a user of this run's tenant, and from the
+            # row's own storage_path. A path from the input (file_path, storage_path) only names
+            # which row; it is never read directly.
+            staged = await self._staged_file_for_run(file_id, file_path, context)
+            file_id = str(staged.id)
+            file_path = staged.storage_path
+            name = staged.filename or file_path  # stored files are named by id; the upload's name has the extension
+            if not content_type and staged.content_type not in (None, "", "application/octet-stream"):
+                content_type = staged.content_type
 
             # Path-traversal containment: file_path/storage_path are user-editable
             # (workflow input_data), so confine reads to the staged-files base dir.
@@ -75,7 +80,7 @@ class FileProcessNode(BaseNode):
 
             # Detect content type from extension if not provided
             if not content_type:
-                content_type = self._detect_content_type(file_path)
+                content_type = self._detect_content_type(name)
 
             # Route to format-specific processor
             if content_type.startswith("image/"):
@@ -83,15 +88,15 @@ class FileProcessNode(BaseNode):
                 # through to _process_text and decode(errors="replace") garbage
                 # was reported as the document's text.
                 raise ValueError(
-                    f"{file_path or file_id} is an image ({content_type}) with no text "
+                    f"{name} is an image ({content_type}) with no text "
                     f"layer. This document needs OCR before it can be processed; "
                     f"refusing to report decoded bytes as text."
                 )
             if "pdf" in content_type:
                 extracted = self._process_pdf(raw_bytes)
-            elif "spreadsheet" in content_type or "excel" in content_type or file_path.endswith((".xlsx", ".xls")):
+            elif "spreadsheet" in content_type or "excel" in content_type or name.endswith((".xlsx", ".xls")):
                 extracted = self._process_excel(raw_bytes)
-            elif "csv" in content_type or file_path.endswith(".csv"):
+            elif "csv" in content_type or name.endswith(".csv"):
                 extracted = self._process_csv(raw_bytes)
             else:
                 # Fallback: treat as plain text
@@ -120,6 +125,45 @@ class FileProcessNode(BaseNode):
         except Exception as e:
             logger.error(f"FileProcessNode {self.config.id} failed: {e}")
             raise
+
+    @staticmethod
+    async def _staged_file_for_run(file_id, file_path, context: Dict[str, Any]):
+        """The live StagedFile a step may read: by id, or by the path an input names, owned by
+        a user of the run's tenant. Anything else (another tenant's, expired, unknown) is
+        "not found", so the step never confirms another tenant's file exists."""
+        import uuid as _uuid
+
+        from sqlalchemy import or_, select
+
+        from core.database import bind_session_tenant, get_session_maker
+        from core.tenant_context import get_current_tenant_id
+        from models.staged_file import StagedFile
+        from models.user import User
+        from services.run_as import _same_tenant
+
+        tenant = (context or {}).get("tenant_id") or get_current_tenant_id()
+        reference = file_id or file_path
+        query = select(StagedFile, User.tenant_id).join(User, User.id == StagedFile.user_id).where(
+            StagedFile.expires_at > datetime.utcnow())
+        if file_id:
+            try:
+                query = query.where(StagedFile.id == _uuid.UUID(str(file_id)))
+            except ValueError:
+                raise ValueError(f"Staged file {reference} not found")
+        else:
+            resolved = await asyncio.to_thread(os.path.realpath, str(file_path))
+            base_dir = await asyncio.to_thread(os.path.realpath, get_settings().STAGED_FILES_DIR)
+            if os.path.commonpath([resolved, base_dir]) != base_dir:
+                # Outside every tenant's uploads: refused before any lookup, naming no one's file.
+                raise ValueError("file_path is outside the allowed staged-files directory")
+            query = query.where(or_(StagedFile.storage_path == str(file_path),
+                                    StagedFile.storage_path == resolved))
+        async with get_session_maker()() as db:
+            bind_session_tenant(db, tenant)
+            row = (await db.execute(query)).first()
+        if row is None or not _same_tenant(row[1], tenant):
+            raise ValueError(f"Staged file {reference} not found or expired")
+        return row[0]
 
     def _process_pdf(self, raw_bytes: bytes) -> Dict[str, Any]:
         """Extract text from PDF using pdfplumber."""

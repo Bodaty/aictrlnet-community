@@ -311,6 +311,10 @@ class Settings(BaseSettings):
     UNPOOLED_DB_CONNECTIONS: int = Field(default=8)
     # Postgres ends a session idle inside a transaction this long (ms); 0 leaves it to Postgres.
     DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: int = Field(default=0)
+    # Proxies in front of the editions that append to X-Forwarded-For: the client is that many
+    # entries from the right (core.rate_limit.client_ip). 1 for Cloud Run (domain mapping) and
+    # the self-hosted Caddy; 2 behind an external load balancer in front of Cloud Run; 0 with none.
+    TRUSTED_PROXY_HOPS: int = Field(default=1)
     MIN_CONNECTIONS_COUNT: int = Field(default=5)
 
     # Approvals feature flags (PR 1 of approvals workstream).

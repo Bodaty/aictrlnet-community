@@ -21,6 +21,8 @@ from typing import Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, status
 
+from core.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 # key -> (count, window_end) on the monotonic clock, used while Redis is down.
@@ -41,15 +43,25 @@ def _memory_incr(key: str, window_seconds: int) -> int:
 
 
 def client_ip(request: Optional[Request]) -> str:
-    """Best-effort client IP, honoring the first X-Forwarded-For hop behind the
-    Cloud Run / nginx proxy, falling back to the socket peer."""
+    """The client address our own proxy saw, for rate-limit keys.
+
+    Each trusted proxy appends the address it received from, so the client is the
+    X-Forwarded-For entry TRUSTED_PROXY_HOPS from the right (1 behind Cloud Run or Caddy).
+    Entries left of that are whatever the caller sent and are ignored; the first entry was
+    never safe to use. With no proxy (0), or fewer entries than proxies, the socket peer.
+    """
     if request is None:
         return "unknown"
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        return xff.split(",")[0].strip()
     client = getattr(request, "client", None)
-    return getattr(client, "host", None) or "unknown"
+    peer = getattr(client, "host", None) or "unknown"
+    hops = max(0, int(get_settings().TRUSTED_PROXY_HOPS))
+    if hops == 0:
+        return peer
+    # A proxy may add its own header line rather than append to the client's: read every line.
+    getlist = getattr(request.headers, "getlist", None)
+    lines = getlist("x-forwarded-for") if getlist else [request.headers.get("x-forwarded-for", "")]
+    entries = [e.strip() for line in lines for e in (line or "").split(",") if e.strip()]
+    return entries[-hops] if len(entries) >= hops else peer
 
 
 async def check_rate_limit(

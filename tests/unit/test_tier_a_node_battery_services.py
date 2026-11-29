@@ -114,6 +114,20 @@ def ai_adapters_registered():
     return True
 
 
+async def _stage(db, path, owner_id):
+    """Register a file under the staged-files directory as an upload by ``owner_id``."""
+    import os
+    from datetime import datetime, timedelta
+
+    await db.execute(text(
+        "INSERT INTO staged_files (id, user_id, filename, content_type, file_size, storage_path, stage, "
+        "created_at, expires_at) VALUES (:id, :u, :name, 'application/octet-stream', 1, :path, 'uploaded', "
+        ":now, :exp)"), {"id": str(uuid.uuid4()), "u": owner_id, "name": os.path.basename(path),
+                         "path": os.path.realpath(path), "now": datetime.utcnow(),
+                         "exp": datetime.utcnow() + timedelta(hours=1)})
+    await db.commit()
+
+
 async def _run(row: Row, db, dev_user_id, staged_dir, monkeypatch):
     # RLS: the engine sets app.current_tenant_id per connection (core/database.py:73); the test engine does not.
     await db.execute(text("select set_config('app.current_tenant_id', 'default-tenant', false)"))
@@ -123,6 +137,10 @@ async def _run(row: Row, db, dev_user_id, staged_dir, monkeypatch):
         ctx["control_plane_url"] = "http://community:8000"
     if row.alias == "iamAdvanced":
         ctx["user_id"] = dev_user_id
+    if row.alias == "fileProcess" and params.get("file_path"):
+        # The step reads only a live staged-file row of the run's tenant (file_process_node).
+        await _stage(db, params["file_path"], dev_user_id)
+        ctx["tenant_id"] = "default-tenant"
     node = get_node_registry().create_node(make_config(row.alias, **params))
     instance = make_instance(node.config, row.input, ctx)
     if row.raises:
