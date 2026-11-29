@@ -3104,6 +3104,33 @@ async def _load_tenant_agent(db: AsyncSession, agent_id: str):
     return agent
 
 
+async def _load_writable_agent(db: AsyncSession, agent_id: str, caller: "MCPCaller"):
+    """An agent the caller may change: one of its tenant's, or a system agent for an
+    administrator. System agents are the catalogue every tenant uses."""
+    from sqlalchemy import and_, or_, select
+
+    from aictrlnet_business.models.enhanced_agent import EnhancedAgent  # type: ignore
+    from core.tenant_context import DEFAULT_TENANT_ID, get_current_tenant_id
+
+    agent = (
+        await db.execute(
+            select(EnhancedAgent).where(
+                EnhancedAgent.id == agent_id,
+                or_(
+                    EnhancedAgent.tenant_id == get_current_tenant_id(),
+                    and_(EnhancedAgent.is_system.is_(True),
+                         EnhancedAgent.tenant_id == DEFAULT_TENANT_ID),
+                ),
+            )
+        )
+    ).unique().scalar_one_or_none()
+    if not agent:
+        raise ToolExecutionError(f"Agent {agent_id} not found in tenant")
+    if agent.is_system and not caller.is_superuser:
+        raise ToolExecutionError("System agents can only be changed by an administrator")
+    return agent
+
+
 async def _handle_get_agent_capabilities(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
@@ -3128,7 +3155,8 @@ async def _handle_get_agent_capabilities(
 
 
 async def _handle_set_agent_autonomy(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
     _require(arguments, "agent_id", "autonomy_level")
     level = int(arguments["autonomy_level"])
@@ -3137,7 +3165,7 @@ async def _handle_set_agent_autonomy(
 
     _ensure_business_sys_path()
     try:
-        agent = await _load_tenant_agent(db, arguments["agent_id"])
+        agent = await _load_writable_agent(db, arguments["agent_id"], _principal(caller, user_id))
     except ImportError:
         raise ToolExecutionError("Agent registry requires the Business edition")
 
@@ -3183,7 +3211,8 @@ async def _handle_execute_agent(
 
 
 async def _handle_configure_agent_identity(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
     """Update an agent's identity / behavioral_rules / proactive_triggers.
 
@@ -3192,7 +3221,6 @@ async def _handle_configure_agent_identity(
     PromptAuditLog row on Enterprise editions.
     """
     _ensure_business_sys_path()
-    from sqlalchemy import select as _select
     try:
         from aictrlnet_business.models.enhanced_agent import EnhancedAgent  # type: ignore
         from aictrlnet_business.services.prompt_content_validator import PromptContentValidator  # type: ignore
@@ -3203,10 +3231,9 @@ async def _handle_configure_agent_identity(
     if not agent_id:
         raise ToolExecutionError("agent_id is required")
 
-    result = await db.execute(_select(EnhancedAgent).where(EnhancedAgent.id == agent_id))
-    agent = result.unique().scalar_one_or_none()
-    if not agent:
-        raise ToolExecutionError(f"Agent {agent_id} not found")
+    # Only the caller's tenant's agents, or a system agent for an administrator: this
+    # looked the agent up by id alone, so any caller could rewrite any tenant's agent.
+    agent = await _load_writable_agent(db, agent_id, _principal(caller, user_id))
 
     # Capture old values for the audit trail
     old_identity = dict(agent.identity or {})
@@ -3263,7 +3290,10 @@ async def _handle_configure_agent_identity(
     # Enterprise audit — best-effort
     try:
         from aictrlnet_enterprise.models.prompt_governance import PromptAuditLog  # type: ignore
-        tenant_id = agent.organization_id
+        from core.tenant_context import get_current_tenant_id
+        # The caller's tenant, as the REST endpoint does: system agents have no
+        # organization, so keying on it left their edits unaudited.
+        tenant_id = get_current_tenant_id() or agent.organization_id
         if tenant_id:
             entry = PromptAuditLog(
                 tenant_id=str(tenant_id),
@@ -4434,6 +4464,8 @@ _CALLER_AWARE_TOOLS = frozenset({
     "list_registered_mcp_servers",
     "unregister_mcp_server",
     "set_workflow_autonomy",
+    "set_agent_autonomy",
+    "configure_agent_identity",
 })
 
 
