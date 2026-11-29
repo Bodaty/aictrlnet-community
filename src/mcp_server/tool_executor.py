@@ -1315,11 +1315,18 @@ async def _handle_generate_adapter(
     )
     adapter_id = record["id"]
 
+    # The generation runs after this request returns: bind its session to this
+    # request's tenant, or it reads and writes as default-tenant under RLS.
+    from core.tenant_context import get_current_tenant_id as _current_tenant
+
+    generation_tenant = _current_tenant()
+
     async def _run_generation():
         try:
-            from core.database import get_session_maker
+            from core.database import bind_session_tenant, get_session_maker
 
             async with get_session_maker()() as bg_db:
+                bind_session_tenant(bg_db, generation_tenant)
                 bg_svc = GeneratedAdapterService(bg_db)
                 await bg_svc.generate_adapter(
                     adapter_id=adapter_id,
@@ -1388,11 +1395,18 @@ async def _handle_self_extend(
     )
     adapter_id = record["id"]
 
+    # The generation runs after this request returns: bind its session to this
+    # request's tenant, or it reads and writes as default-tenant under RLS.
+    from core.tenant_context import get_current_tenant_id as _current_tenant
+
+    generation_tenant = _current_tenant()
+
     async def _run_generation():
         try:
-            from core.database import get_session_maker
+            from core.database import bind_session_tenant, get_session_maker
 
             async with get_session_maker()() as bg_db:
+                bind_session_tenant(bg_db, generation_tenant)
                 bg_svc = GeneratedAdapterService(bg_db)
                 await bg_svc.generate_adapter(
                     adapter_id=adapter_id,
@@ -5713,7 +5727,7 @@ async def _handle_get_operations_status(
     for label, sql in (
         ("workflows_active", "SELECT COUNT(*) FROM workflow_executions WHERE tenant_id = :t AND status IN ('running','pending')"),
         ("pods_active", "SELECT COUNT(*) FROM mcp_pods WHERE tenant_id = :t AND status = 'active'"),
-        ("approvals_pending", "SELECT COUNT(*) FROM approval_requests WHERE tenant_id = :t AND status = 'pending'"),
+        ("approvals_pending", "SELECT COUNT(*) FROM approval_requests WHERE tenant_id = :t AND status = 'PENDING'"),
     ):
         try:
             row = (await db.execute(text(sql), {"t": tenant_id})).first()
