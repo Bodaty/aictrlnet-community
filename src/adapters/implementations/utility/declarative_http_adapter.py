@@ -32,6 +32,13 @@ from adapters.models import (
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: httpx.URL):
+    return url.scheme, url.host, url.port or _DEFAULT_PORTS.get(url.scheme)
+
+
 class DeclarativeHTTPAdapter(BaseAdapter):
     """Adapter that executes HTTP calls defined by a declarative JSON spec.
 
@@ -54,7 +61,8 @@ class DeclarativeHTTPAdapter(BaseAdapter):
                     "http_method": "GET",
                     "path": "/v1/items",
                     "query_params": {"limit": {"type": "integer", "default": 50}},
-                    "response_transform": "data.items"
+                    "response_transform": "data.items",
+                    "max_redirects": 0                # GET only; each hop re-checked
                 },
                 {
                     "name": "create_item",
@@ -187,6 +195,10 @@ class DeclarativeHTTPAdapter(BaseAdapter):
                     query_params[param_name] = request.parameters[param_name]
                 elif "default" in param_def:
                     query_params[param_name] = param_def["default"]
+            if self._auth_type == "api_key_query":
+                creds = {**(self.config.credentials or {}), **request.context.get("credentials", {})}
+                if creds.get("api_key"):
+                    query_params[self._auth_config.get("query_param", "api_key")] = creds["api_key"]
 
             # Build body
             body = None
@@ -204,8 +216,19 @@ class DeclarativeHTTPAdapter(BaseAdapter):
                 json=body,
                 headers=auth_headers or None,
             )
+            response = await self._follow_redirects(response, method, cap_spec, auth_headers)
 
             duration_ms = (time.time() - start_time) * 1000
+
+            if response.is_redirect:
+                return AdapterResponse(
+                    request_id=request.id,
+                    capability=request.capability,
+                    status="error",
+                    error=f"HTTP {response.status_code}: redirect not followed",
+                    duration_ms=duration_ms,
+                    metadata={"status_code": response.status_code},
+                )
 
             # Parse response
             if response.status_code >= 400:
@@ -273,6 +296,29 @@ class DeclarativeHTTPAdapter(BaseAdapter):
                     raise ValueError(
                         f"URL host '{parsed.hostname}' not in network allowlist"
                     )
+
+    async def _follow_redirects(
+        self, response: httpx.Response, method: str, cap_spec: Dict[str, Any], auth_headers: Dict[str, str]
+    ) -> httpx.Response:
+        """Follow up to the capability's ``max_redirects`` (default 0) for a GET, checking
+        each target as the first URL was checked. An https -> http hop is refused.
+        Auth headers go only to the same origin (scheme, host and port). The
+        client's default headers (the spec's ``default_headers``) go to every hop,
+        so a spec must never put a secret there."""
+        hops = int(cap_spec.get("max_redirects") or 0)
+        while hops > 0 and method == "GET" and response.is_redirect and response.headers.get("location"):
+            current = response.url
+            target = current.join(response.headers["location"])
+            if current.scheme == "https" and target.scheme != "https":
+                raise ValueError("Redirect from https to a non-https URL refused")
+            validate_outbound_url(str(target))
+            if self._network_allowlist and target.host not in self._network_allowlist:
+                raise ValueError(f"Redirect host '{target.host}' not in network allowlist")
+            same_origin = _origin(target) == _origin(current)
+            response = await self.client.request(
+                "GET", str(target), headers=(auth_headers or None) if same_origin else None)
+            hops -= 1
+        return response
 
     def _interpolate(self, template: str, params: Dict[str, Any]) -> str:
         """Interpolate {param} placeholders in a string."""

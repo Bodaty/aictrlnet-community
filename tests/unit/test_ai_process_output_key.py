@@ -35,16 +35,23 @@ class _JsonAdapter(BaseAdapter):
 
 
 @pytest.fixture
-def node_with(monkeypatch):
+def node_with(monkeypatch, loop_local_app_sessions):
     monkeypatch.delenv("LLM_SCRIPTED_MODE", raising=False)
     adapter_registry.register_adapter_class("json_output_key", _JsonAdapter, AdapterCategory.AI)
+
+    async def no_budget(tenant_id):  # the daily AI budget is tested in test_ai_budget.py
+        return None
+    monkeypatch.setattr("core.ai_budget.daily_budget_usd", no_budget)
 
     def make(**extra):
         return AIProcessNode(NodeConfig(id="draft", name="draft", type=NodeType.TASK, parameters={
             "ai_task": "generate", "adapter_id": "json_output_key", "model": "m", "prompt": "write", **extra}))
-    return make
+    yield make
+    # Left registered, it would be what a later test's auto-selected step resolves to.
+    adapter_registry._adapter_classes.pop("json_output_key", None)
 
 
+@pytest.mark.asyncio
 async def test_under_output_key_the_answers_fields_stay_inside_it(node_with):
     out = await node_with(output_key="draft").execute({"work_item_id": "w1"}, {})
     assert list(out) == ["draft"]
@@ -54,12 +61,14 @@ async def test_under_output_key_the_answers_fields_stay_inside_it(node_with):
     assert accumulated["work_item_id"] == "w1" and accumulated["contact"] == {"email": "ann@example.com"}
 
 
+@pytest.mark.asyncio
 async def test_without_output_key_the_output_is_unchanged(node_with):
     out = await node_with().execute({}, {})
     assert out["parsed_output"] == ANSWER
     assert out["work_item_id"] == "w-evil" and out["subject"] == "Hi"     # copied to the top level, as before
 
 
+@pytest.mark.asyncio
 async def test_a_blank_output_key_is_ignored(node_with):
     out = await node_with(output_key="  ").execute({}, {})
     assert "parsed_output" in out and "  " not in out

@@ -12,7 +12,7 @@ from .implementations import (
     NotificationNode, MCPClientNode, MCPServerNode,
     PlatformIntegrationNode,
     FileProcessNode, DocGenerationNode, BrowserAutomationNode,
-    ApprovalNode,
+    ApprovalNode, PublicReplyNode, PublicEntryPurgeNode, PublicEntryReviewSampleNode,
 )
 
 
@@ -46,6 +46,9 @@ class NodeRegistry:
         self.register_custom_node("mcp", MCPNode)
         self.register_custom_node("iam", IAMNode)
         self.register_custom_node("notification", NotificationNode)
+        self.register_custom_node("publicReply", PublicReplyNode)
+        self.register_custom_node("publicEntryPurge", PublicEntryPurgeNode)
+        self.register_custom_node("publicEntryReviewSample", PublicEntryReviewSampleNode)
         
         # MCP Integration nodes
         self.register_custom_node("mcpClient", MCPClientNode)

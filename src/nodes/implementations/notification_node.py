@@ -1,5 +1,6 @@
 """Notification node implementation for sending notifications."""
 
+import copy
 import logging
 from typing import Any, Dict, List, Optional
 from datetime import datetime
@@ -40,10 +41,16 @@ class NotificationNode(BaseNode):
         from ..template_utils import resolve_send_fallback_user
         self._send_fallback_user = resolve_send_fallback_user(context)
 
-        # Build template context and resolve templates in parameters
+        # Build template context and resolve templates in parameters. Always from
+        # the step's configured parameters, into this node's own copy of its config:
+        # the config object is shared (the executor passes the workflow's node
+        # config), and resolving parameters that already hold substituted upstream
+        # data again, on a retry or re-run, would expand {{env.X}} carried in that data.
+        if getattr(self, "_configured_parameters", None) is None:
+            self._configured_parameters = copy.deepcopy(dict(self.config.parameters))
         tmpl_ctx = {"input_data": input_data, **input_data}
-        resolved_params = resolve_templates(dict(self.config.parameters), tmpl_ctx)
-        self.config.parameters.update(resolved_params)
+        resolved_params = resolve_templates(copy.deepcopy(self._configured_parameters), tmpl_ctx)
+        self.config = self.config.model_copy(update={"parameters": resolved_params})
 
         # Get notification configuration
         channel = self.config.parameters.get("channel", "email")
@@ -222,10 +229,13 @@ class NotificationNode(BaseNode):
         subject = self.config.parameters.get("subject") or input_data.get("subject", "Notification")
         body = self.config.parameters.get("body") or input_data.get("body", "")
 
-        # Resolve {{dotted.path}} template variables in subject and body
+        # Resolve {{dotted.path}} template variables in subject and body.
+        # {{env.X}} stays unresolved here: configured placeholders were resolved
+        # in execute(), and anything still in the text now came from upstream
+        # data (or is the raw input body), which must never pull a secret out.
         tmpl_ctx = {"input_data": input_data, **input_data, **context}
-        subject = resolve_templates(subject, tmpl_ctx)
-        body = resolve_templates(body, tmpl_ctx)
+        subject = resolve_templates(subject, tmpl_ctx, allow_env=False)
+        body = resolve_templates(body, tmpl_ctx, allow_env=False)
 
         # Build message structure
         message = {

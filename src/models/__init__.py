@@ -112,6 +112,8 @@ from .tenant import Tenant, TenantStatus
 from .staged_file import StagedFile
 from .channel_link import ChannelLink, ChannelLinkCode
 from .auth_challenge import AuthChallenge
+from .daily_counter import DailyCounter
+from .public_submission import PublicSubmission
 
 __all__ = [
     # Tenant model (multi-tenancy infrastructure)
@@ -209,4 +211,6 @@ __all__ = [
     "ChannelLink",
     "AuthChallenge",
     "ChannelLinkCode",
+    "DailyCounter",
+    "PublicSubmission",
 ]

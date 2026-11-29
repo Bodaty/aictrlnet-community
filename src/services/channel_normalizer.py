@@ -264,18 +264,20 @@ class ChannelNormalizer:
     def normalize_email(payload: Dict[str, Any]) -> Optional[InboundMessage]:
         """Normalize inbound email payload (SendGrid Inbound Parse format)."""
         import json as _json
-        import re as _re
 
         from_addr = payload.get("from", "") or payload.get("sender_email", "")
         text = payload.get("text", "") or payload.get("plain", "")
         subject = payload.get("subject", "")
 
-        # Extract just the email address from "Name <email>" format
-        email_match = _re.search(r'<(.+?)>', from_addr)
-        sender_email = email_match.group(1) if email_match else from_addr.strip()
+        # The addr-spec, parsed as an address: a display name can itself contain
+        # "<someone@else>", and only the real address is the sender. Anything but
+        # exactly one address is not a sender we can answer.
+        from email.utils import getaddresses
 
-        if not sender_email:
+        parsed = [addr.strip() for _, addr in getaddresses([str(from_addr)]) if addr and addr.strip()]
+        if len(parsed) != 1 or "@" not in parsed[0]:
             return None
+        sender_email = parsed[0]
 
         attachments = []
         att_info = payload.get("attachment-info", {})
@@ -290,12 +292,22 @@ class ChannelNormalizer:
                 "name": info.get("filename", key),
             })
 
+        envelope = payload.get("envelope", {})
+        if isinstance(envelope, str):
+            try:
+                envelope = _json.loads(envelope)
+            except Exception:
+                envelope = {}
+        if not isinstance(envelope, dict):
+            envelope = {}
+        envelope_to = envelope.get("to") or []
+
         return InboundMessage(
             channel_type="email",
             sender_id=sender_email,
             message_text=f"[Subject: {subject}]\n{text}" if subject else text,
             attachments=attachments,
-            external_message_id=payload.get("headers", "")[:64],
+            external_message_id=_email_message_id(payload.get("headers", "") or "", text),
             platform_metadata={
                 "subject": subject,
                 "to": payload.get("to", ""),
@@ -304,5 +316,27 @@ class ChannelNormalizer:
                 "spam_score": payload.get("spam_score", ""),
                 "SPF": payload.get("SPF", ""),
                 "dkim": payload.get("dkim", ""),
+                "envelope_from": str(envelope.get("from") or ""),
+                "envelope_to": [str(a) for a in envelope_to] if isinstance(envelope_to, list) else [str(envelope_to)],
             },
         )
+
+
+def _email_message_id(headers: str, text: str) -> str:
+    """The email's Message-ID header, or a sha256 of its headers and text when it has
+    none. Either way the same email always gets the same id (the dedupe key); an id
+    longer than 255 characters is hashed so it fits where it is stored."""
+    from email.parser import HeaderParser
+
+    message_id = ""
+    if headers:
+        try:
+            message_id = (HeaderParser().parsestr(headers).get("Message-ID") or "").strip()
+        except Exception:
+            message_id = ""
+    message_id = " ".join(message_id.split())
+    if not message_id:
+        return hashlib.sha256((headers + "\n" + (text or "")).encode("utf-8")).hexdigest()
+    if len(message_id) > 255:
+        return hashlib.sha256(message_id.encode("utf-8")).hexdigest()
+    return message_id

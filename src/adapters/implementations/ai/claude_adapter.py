@@ -1,5 +1,6 @@
 """Claude/Anthropic adapter implementation."""
 
+import re
 import asyncio
 import logging
 import os
@@ -87,6 +88,54 @@ def _strict_compatible(schema: Dict[str, Any]) -> bool:
 
 
 logger = logging.getLogger(__name__)
+
+
+_IMAGE_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+_IMAGE_DATA_URL = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL)
+
+
+def _parse_image_data_url(url: str):
+    match = _IMAGE_DATA_URL.match(url or "")
+    if not match:
+        raise ValueError("image must be a base64 data URL (data:<type>;base64,<data>)")
+    media_type = match.group(1).lower()
+    if media_type not in _IMAGE_MEDIA_TYPES:
+        raise ValueError(f"unsupported image type '{media_type}'; Claude accepts {', '.join(_IMAGE_MEDIA_TYPES)}")
+    return media_type, match.group(2)
+
+
+def _sniff_image_media_type(b64: str) -> str:
+    """The media type of a base64 image from its first bytes (AdapterRequest.images
+    carry no data-URI prefix); ValueError for anything Claude does not read."""
+    import base64
+    import binascii
+
+    try:
+        head = base64.b64decode((b64 or "")[:24], validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("image is not valid base64")
+    if head.startswith(b"\x89PNG"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"GIF8"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError(f"unsupported image; Claude accepts {', '.join(_IMAGE_MEDIA_TYPES)}")
+
+
+def _with_request_images(messages: List[Dict[str, Any]], images: List[str]) -> List[Dict[str, Any]]:
+    """Add the request's images (``AdapterRequest.images``) to the last user turn, before its text."""
+    blocks = [{"type": "image", "source": {"type": "base64", "media_type": _sniff_image_media_type(img), "data": img}}
+              for img in images]
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i]["role"] == "user":
+            content = messages[i]["content"]
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}] if content else []
+            return [*messages[:i], {**messages[i], "content": blocks + list(content)}, *messages[i + 1:]]
+    return [*messages, {"role": "user", "content": blocks}]
 
 
 class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
@@ -363,6 +412,8 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
             # Convert messages to Claude format
             messages = self._convert_messages(request.parameters["messages"])
             _require_user_last(messages)
+            if request.images:
+                messages = _with_request_images(messages, request.images)
             
             # Extract system message if present
             system = request.parameters.get("system")
@@ -588,12 +639,13 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                             "text": item["text"]
                         })
                     elif item["type"] == "image_url":
+                        media_type, data = _parse_image_data_url(item["image_url"]["url"])
                         claude_content.append({
                             "type": "image",
                             "source": {
                                 "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": item["image_url"]["url"].split(",")[1]  # Remove data:image/jpeg;base64,
+                                "media_type": media_type,
+                                "data": data,
                             }
                         })
                 claude_msg["content"] = claude_content

@@ -19,6 +19,7 @@ from ..template_utils import (
 from events.event_bus import event_bus
 from adapters.registry import adapter_registry
 from adapters.models import AdapterConfig, AdapterCategory, AdapterRequest
+from core import ai_budget
 from core.phi_egress import (
     ALLOWLIST_SETTING,
     PHI_REFUSAL_MARKER,
@@ -199,7 +200,30 @@ class AIProcessNode(BaseNode):
     """
     
     async def execute(self, input_data: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute the AI process node. Returns output dict for BaseNode.run() to wrap."""
+        """Execute the AI process node. Returns output dict for BaseNode.run() to wrap.
+
+        ``on_error: "continue"`` (exactly that value): an exception in the step is
+        its output, ``{"error": True, "error_type": <class name>, <output_key>: None}``,
+        and the run goes on (G102). Spend and audit already recorded stay recorded.
+        The AI budget cap, a PHI egress refusal and a step configuration error
+        (``ContentRefConfigError``) still fail the step.
+        """
+        if self.config.parameters.get("on_error") != "continue":
+            return await self._execute_step(input_data, context)
+        try:
+            return await self._execute_step(input_data, context)
+        except (ai_budget.AIBudgetExceeded, PHIEgressRefused, content_refs.ContentRefConfigError):
+            # A spending cap, a PHI refusal and a misconfigured step are never a soft failure.
+            raise
+        except Exception as e:
+            logger.warning(f"AI node {self.config.id} failed ({type(e).__name__}); on_error is continue")
+            output: Dict[str, Any] = {"error": True, "error_type": type(e).__name__}
+            output_key = self.config.parameters.get("output_key")
+            if isinstance(output_key, str) and output_key.strip():
+                output[output_key.strip()] = None
+            return output
+
+    async def _execute_step(self, input_data: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
         # Get AI processing parameters
         ai_task = self.config.parameters.get("ai_task", "generate")
         # UI saves as "adapter", setup scripts use "adapter_id", industry
@@ -224,18 +248,18 @@ class AIProcessNode(BaseNode):
         # `phi: true` workflow under PHI mode must use it.
         if self.config.parameters.get("input_ref") is not None:
             if ai_task != "custom":
-                raise content_refs.ContentRefError(
+                raise content_refs.ContentRefConfigError(
                     f"input_ref is supported only for ai_task 'custom'; this step's ai_task is '{ai_task}'"
                 )
             if self.config.parameters.get("output_sink") is None:
-                raise content_refs.ContentRefError(
+                raise content_refs.ContentRefConfigError(
                     "A step with input_ref needs an output_sink: its output must not be kept in run history"
                 )
             content_refs.check_registered(
                 self.config.parameters["input_ref"], self.config.parameters["output_sink"]
             )
             if not tenant_id:
-                raise content_refs.ContentRefError("Content by reference needs the run's tenant; none is set")
+                raise content_refs.ContentRefConfigError("Content by reference needs the run's tenant; none is set")
         elif context.get("workflow_phi") and phi_mode_on():
             raise PHIEgressRefused(
                 f"{PHI_REFUSAL_MARKER} Refusing inline content in a step of a PHI workflow: it "
@@ -305,6 +329,7 @@ class AIProcessNode(BaseNode):
         )
         adapter = adapter_class(adapter_config)
         await adapter.start()
+        self._meter_adapter_calls(adapter, adapter_id)
 
         # Build template context: input_data keys available both at top level
         # and under "input_data" prefix so {{key}} and {{input_data.key}} work.
@@ -313,7 +338,11 @@ class AIProcessNode(BaseNode):
         # Resolve templates in parameters that may contain {{...}} placeholders
         # into a per-execution copy: the node config is never written, so a node
         # reused across executions re-resolves its placeholders each time.
-        params: Dict[str, Any] = resolve_templates(copy.deepcopy(dict(self.config.parameters)), tmpl_ctx)
+        # {{env.X}} stays unresolved: these parameters become the text sent to the
+        # model, and an environment value there (a secret) would leave with it.
+        params: Dict[str, Any] = resolve_templates(
+            copy.deepcopy(dict(self.config.parameters)), tmpl_ctx, allow_env=False
+        )
         # Lets _maybe_upgrade_model_for_narrative decide whether narrative routing
         # (model upgrade) applies. Only Ollama-family adapters get upgraded.
         params["_resolved_adapter_id"] = adapter_id
@@ -346,28 +375,33 @@ class AIProcessNode(BaseNode):
         _llm_error: Optional[str] = None
 
         # Process based on task type
-        if ai_task == "generate":
-            output_data = await self._process_generation(adapter, input_data, params)
-        elif ai_task == "sentiment":
-            output_data = await self._process_sentiment(adapter, input_data, params)
-        elif ai_task == "classify":
-            output_data = await self._process_classification(adapter, input_data, params)
-        elif ai_task == "summarize":
-            output_data = await self._process_summarization(adapter, input_data, params)
-        elif ai_task == "extract_entities":
-            output_data = await self._process_entity_extraction(adapter, input_data, params)
-        elif ai_task == "embeddings":
-            output_data = await self._process_embeddings(adapter, input_data, params)
-        elif ai_task == "translate":
-            output_data = await self._process_translation(adapter, input_data, params)
-        elif ai_task == "qa":
-            output_data = await self._process_qa(adapter, input_data, params)
-        elif ai_task == "custom":
-            output_data = await self._process_custom(
-                adapter, input_data, params, tenant_id=tenant_id, context=context
-            )
-        else:
-            raise ValueError(f"Unsupported AI task: {ai_task}")
+        try:
+            if ai_task == "generate":
+                output_data = await self._process_generation(adapter, input_data, params)
+            elif ai_task == "sentiment":
+                output_data = await self._process_sentiment(adapter, input_data, params)
+            elif ai_task == "classify":
+                output_data = await self._process_classification(adapter, input_data, params)
+            elif ai_task == "summarize":
+                output_data = await self._process_summarization(adapter, input_data, params)
+            elif ai_task == "extract_entities":
+                output_data = await self._process_entity_extraction(adapter, input_data, params)
+            elif ai_task == "embeddings":
+                output_data = await self._process_embeddings(adapter, input_data, params)
+            elif ai_task == "translate":
+                output_data = await self._process_translation(adapter, input_data, params)
+            elif ai_task == "qa":
+                output_data = await self._process_qa(adapter, input_data, params)
+            elif ai_task == "custom":
+                output_data = await self._process_custom(
+                    adapter, input_data, params, tenant_id=tenant_id, context=context
+                )
+            else:
+                raise ValueError(f"Unsupported AI task: {ai_task}")
+        except Exception:
+            # A call that was made still cost money, though the step failed after it.
+            await self._record_ai_spend(tenant_id)
+            raise
 
         logger.debug(f"AI node {self.config.id} output keys: {list(output_data.keys())}, task={ai_task}")
 
@@ -536,9 +570,12 @@ class AIProcessNode(BaseNode):
     async def _check_llm_limits(self, tenant_id: Optional[str]) -> None:
         """Check LLM usage limits before making a call.
 
-        Only enforced when Business edition metering is available.
-        Community edition skips this check silently.
+        The tenant's daily AI budget (core/ai_budget.py) is checked in every edition
+        and fails closed. The billing-period call limit is only enforced when Business
+        edition metering is available; Community edition skips it silently.
         """
+        if tenant_id:
+            await ai_budget.check_budget(tenant_id)
         try:
             from core.database import get_session_maker, bind_session_tenant
             from aictrlnet_business.services.usage_metering import (
@@ -592,7 +629,9 @@ class AIProcessNode(BaseNode):
 
         Tracks both aggregate llm_calls and per-provider usage
         (e.g. llm_ollama, llm_openai). Only when Business edition is available.
+        The step's AI spend is recorded against the tenant's daily budget in every edition.
         """
+        await self._record_ai_spend(tenant_id)
         try:
             from core.database import get_session_maker, bind_session_tenant
             from aictrlnet_business.services.usage_metering import UsageMeteringService
@@ -636,6 +675,30 @@ class AIProcessNode(BaseNode):
             pass  # Community edition — no metering
         except Exception as e:
             logger.debug(f"LLM usage tracking skipped: {e}")
+
+    def _meter_adapter_calls(self, adapter: Any, adapter_id: str) -> None:
+        """Add each model call's cost (core/ai_budget.call_cost_usd) to this step's spend."""
+        self._ai_spend_usd = 0.0
+        execute = adapter.execute
+
+        async def metered_execute(request):
+            response = await execute(request)
+            self._ai_spend_usd += ai_budget.call_cost_usd(adapter_id, request, response)
+            return response
+
+        adapter.execute = metered_execute
+
+    async def _record_ai_spend(self, tenant_id: Optional[str]) -> None:
+        """Record this step's AI spend against a tenant with a daily budget, once."""
+        spend, self._ai_spend_usd = getattr(self, "_ai_spend_usd", 0.0), 0.0
+        if not tenant_id or spend <= 0:
+            return
+        try:
+            budgeted = await ai_budget.daily_budget_usd(tenant_id) is not None
+        except ai_budget.CounterUnavailable:
+            budgeted = True  # unknown: record it; a failed record blocks only a tenant known to have a budget
+        if budgeted:
+            await ai_budget.record_spend(tenant_id, spend)
 
     async def _audit_llm_call(
         self,
@@ -845,6 +908,7 @@ class AIProcessNode(BaseNode):
                 "model": parameters.get("model"),
                 "max_tokens": parameters.get("max_tokens", 1000),
                 "temperature": parameters.get("temperature", 0.7),
+                **({"effort": parameters["effort"]} if parameters.get("effort") else {}),
             },
             **request_flags,
         )
@@ -1046,6 +1110,11 @@ class AIProcessNode(BaseNode):
             "top_p": params.get("top_p", 1.0),
             "model": params.get("model"),
         }
+        # Reasoning effort: the step's own, else the org's setting; sent only when set.
+        effort = params.get("effort") or getattr(getattr(self, "_org_llm_settings_cache", None),
+                                                 "preferred_effort", None)
+        if isinstance(effort, str) and effort:
+            call_params["effort"] = effort
         # For Ollama-family adapters, narrative prompts run on QUALITY tier
         # (llama3.1:8b-instruct-q4_K_M) instead of the small balanced
         # defaults that drift on dollar amounts.

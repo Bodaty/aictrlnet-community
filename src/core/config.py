@@ -128,6 +128,18 @@ class Settings(BaseSettings):
     DISCORD_PUBLIC_KEY: str = Field(default="", description="Hex-encoded Ed25519 public key from Discord Developer Portal")
     EMAIL_WEBHOOK_SECRET: str = Field(default="", description="Shared secret for email inbound webhook validation")
 
+    # Outbound email (SendGrid preferred, SMTP fallback)
+    SENDGRID_API_KEY: str = Field(default="", description="SendGrid API key for outbound email")
+    EMAIL_FROM_ADDRESS: str = Field(
+        default="noreply@aictrlnet.com",
+        validation_alias=AliasChoices("EMAIL_FROM_ADDRESS", "FROM_EMAIL"),
+    )
+    SMTP_HOST: str = Field(default="smtp.gmail.com")
+    SMTP_PORT: int = Field(default=587)
+    SMTP_USERNAME: str = Field(default="")
+    SMTP_PASSWORD: str = Field(default="")
+    SMTP_USE_TLS: bool = Field(default=True)
+
     # Stripe Payment Processing
     STRIPE_SECRET_KEY: str = Field(default="sk_test_dummy")
     STRIPE_WEBHOOK_SECRET: str = Field(default="whsec_dummy")

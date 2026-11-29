@@ -1,5 +1,6 @@
 """API Call node implementation for external API integration."""
 
+import copy
 import json
 import logging
 from typing import Any, Dict, Optional
@@ -34,10 +35,16 @@ class APICallNode(BaseNode):
         # can live in env/secret rather than plaintext in the node config. The
         # regex only matches double-brace tokens, leaving existing single-brace
         # {var} .format() templates (url/body_template) untouched.
+        # Always resolved from the configured parameters, into this node's own copy
+        # of its config: the config object is shared, and resolving parameters that
+        # already hold substituted upstream data again (a retry or re-run) would
+        # expand {{env.X}} carried in that data into the outbound request.
+        if getattr(self, "_configured_parameters", None) is None:
+            self._configured_parameters = copy.deepcopy(dict(self.config.parameters))
         tmpl_ctx = {"input_data": input_data, **input_data}
-        self.config.parameters.update(
-            resolve_templates(dict(self.config.parameters), tmpl_ctx)
-        )
+        self.config = self.config.model_copy(update={
+            "parameters": resolve_templates(copy.deepcopy(self._configured_parameters), tmpl_ctx)
+        })
 
         # Get API configuration
         url = self._build_url(input_data)

@@ -81,7 +81,11 @@ async def get_staged_file(
     user_id = get_safe_user_id(current_user) or "unknown"
 
     result = await db.execute(
-        select(StagedFile).filter(StagedFile.id == file_id, StagedFile.user_id == str(user_id))
+        select(StagedFile).filter(
+            StagedFile.id == file_id,
+            StagedFile.user_id == str(user_id),
+            StagedFile.expires_at > datetime.utcnow(),
+        )
     )
     staged = result.scalar_one_or_none()
     if not staged:

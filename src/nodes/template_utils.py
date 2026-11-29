@@ -16,18 +16,23 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
-def resolve_templates(value: Any, context: Dict[str, Any]) -> Any:
+def resolve_templates(value: Any, context: Dict[str, Any], allow_env: bool = True) -> Any:
     """Resolve ``{{path.to.var}}`` placeholders in *value*.
 
     Supported patterns:
-    - ``{{env.VAR}}``        – looked up in ``os.environ``
+    - ``{{env.VAR}}``        – looked up in ``os.environ``; left as-is when
+      *allow_env* is False (text sent to a model must never carry a secret)
     - ``{{today}}`` / ``{{today+Nd}}`` / ``{{today-Nd}}`` – a UTC date (YYYY-MM-DD), N days
       from today; for relative reminders (e.g. a calendar follow-up "3 days out")
     - ``{{dotted.path}}``    – walked through *context* dict/list
     - ``{{simple_key}}``     – top-level key in *context*
 
     Unresolved placeholders are left as-is so downstream code can still
-    detect missing data.
+    detect missing data. Within one call each string is resolved in a single
+    pass, so a value substituted by that call is not resolved again by it. A
+    caller that resolves the result again (or writes it back into config that
+    is resolved later) re-opens it: resolve configured text once, and pass
+    ``allow_env=False`` for any later pass over text that may hold upstream data.
     """
     if isinstance(value, str):
         # Relative-date tokens first (they contain +/- which the path regex won't match).
@@ -44,6 +49,9 @@ def resolve_templates(value: Any, context: Dict[str, Any]) -> Any:
 
             # Environment variable lookup
             if path.startswith("env."):
+                if not allow_env:
+                    logger.warning(f"Left {match.group(0)} unresolved: environment placeholders are not allowed here")
+                    return match.group(0)
                 return os.environ.get(path[4:], match.group(0))
 
             # Walk the dotted path through context
@@ -64,10 +72,10 @@ def resolve_templates(value: Any, context: Dict[str, Any]) -> Any:
         return re.sub(r"\{\{(\w+(?:\.\w+)*)\}\}", _replacer, value)
 
     if isinstance(value, dict):
-        return {k: resolve_templates(v, context) for k, v in value.items()}
+        return {k: resolve_templates(v, context, allow_env) for k, v in value.items()}
 
     if isinstance(value, list):
-        return [resolve_templates(item, context) for item in value]
+        return [resolve_templates(item, context, allow_env) for item in value]
 
     return value
 

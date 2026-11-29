@@ -128,6 +128,16 @@ def schedule_purge() -> None:
             await purge_expired()
         except Exception as exc:
             logger.warning("[jobs] retention purge failed: %s", exc)
+        try:
+            from services.file_staging import purge_expired_staged_files
+            await purge_expired_staged_files()
+        except Exception as exc:
+            logger.warning("[files] staged file purge failed: %s", exc)
+        try:
+            from services.file_staging import sweep_stale_staged_blobs
+            await asyncio.to_thread(sweep_stale_staged_blobs)
+        except Exception as exc:
+            logger.warning("[files] stale staged blob sweep failed: %s", exc)
 
     task = asyncio.get_running_loop().create_task(purge(), name="conversation-job-purge")
     _tasks.add(task)

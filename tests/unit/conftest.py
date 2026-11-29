@@ -37,3 +37,34 @@ async def db(test_engine) -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
+
+
+@pytest.fixture(autouse=True)
+def _app_pool_starts_empty():
+    """Every test starts the app's global engine (``core.database``) on a fresh pool.
+
+    pytest-asyncio gives each test its own event loop, and a connection pooled by an earlier
+    test belongs to that test's closed loop: the next test to check it out fails with "attached
+    to a different loop" (test_app_pool_is_loop_local). ``dispose(close=False)`` drops the old
+    pool without touching its connections, so nothing runs on a dead loop."""
+    import core.database as database
+
+    if database._engine is not None:
+        database._engine.sync_engine.dispose(close=False)
+
+
+@pytest.fixture
+def loop_local_app_sessions(monkeypatch):
+    """The app's own sessions (``core.database.get_session_maker``) on a NullPool engine for
+    this test's loop. Code under test that opens them would otherwise leave the app's pooled
+    engine holding connections from a loop pytest-asyncio has closed, and the next test in
+    the process to use it fails with "attached to a different loop"."""
+    import core.database as database
+    from core.config import get_settings
+
+    engine = create_async_engine(str(get_settings().DATABASE_URL), poolclass=NullPool,
+                                 connect_args={"server_settings": database._SESSION_DEFAULTS})
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    monkeypatch.setattr(database, "get_session_maker", lambda: maker)
+    return maker
+

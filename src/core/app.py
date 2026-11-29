@@ -324,6 +324,9 @@ class AICtrlNetApp:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+        # Outermost: /api/v1/public/* gets a body cap and its own, credential-less CORS (G105).
+        from middleware.public_cors import add_public_entry_middleware
+        add_public_entry_middleware(self.app)
         
         # Request timing and rate limit headers middleware
         import os as _os

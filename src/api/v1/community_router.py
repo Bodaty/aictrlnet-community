@@ -21,6 +21,7 @@ from .endpoints import (
     nlp,
     conversation,  # Multi-turn conversation endpoints
     channel_webhook,  # Channel-agnostic webhook endpoint
+    public_entry,  # Anonymous public entry point of a workflow (G105)
     channel_link,  # Channel account linking (auth for messaging platforms)
     file_upload,  # File upload for workflow processing
     websocket,
@@ -110,6 +111,9 @@ api_router.include_router(conversation.router, prefix="/conversation", tags=["co
 
 # Channel-agnostic webhook endpoints (Slack, Telegram, WhatsApp, SMS, Discord)
 api_router.include_router(channel_webhook.router, tags=["channels"])
+
+# A workflow's public entry point: anonymous web submit, result and feedback (G105)
+api_router.include_router(public_entry.router)
 
 # Channel account linking (authenticated users link their messaging identities)
 api_router.include_router(channel_link.router, prefix="/channels", tags=["channels"])

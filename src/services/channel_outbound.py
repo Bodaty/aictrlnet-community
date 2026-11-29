@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-from adapters.models import AdapterRequest
+from adapters.models import AdapterCategory, AdapterConfig, AdapterRequest
 from adapters.registry import adapter_registry
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,31 @@ CHANNEL_TYPES = ("telegram", "whatsapp", "twilio", "slack", "discord", "email")
 class Delivery:
     delivered: bool
     reason: Optional[str] = None
+
+
+def _email_config() -> Optional[AdapterConfig]:
+    from core.config import get_settings
+
+    settings = get_settings()
+    from_email = settings.EMAIL_FROM_ADDRESS
+    if settings.SENDGRID_API_KEY:
+        credentials = {
+            "provider": "sendgrid",
+            "api_key": settings.SENDGRID_API_KEY,
+            "from_email": from_email,
+        }
+    elif settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+        credentials = {
+            "smtp_host": settings.SMTP_HOST,
+            "smtp_port": settings.SMTP_PORT,
+            "smtp_username": settings.SMTP_USERNAME,
+            "smtp_password": settings.SMTP_PASSWORD,
+            "smtp_use_tls": settings.SMTP_USE_TLS,
+            "from_email": from_email,
+        }
+    else:
+        return None
+    return AdapterConfig(name="email", category=AdapterCategory.COMMUNICATION, credentials=credentials)
 
 
 def _request(channel_type: str, recipient_id: str, text: str, meta: Dict[str, Any]):
@@ -66,11 +91,16 @@ async def send_text(
     if entry is None:
         return Delivery(False, f"unsupported channel '{channel_type}'")
     adapter_name, capability, params = entry
+    adapter_config: Any = {}
+    if adapter_name == "email":
+        adapter_config = _email_config()
+        if adapter_config is None:
+            return Delivery(False, "email not configured")
     adapter_class = adapter_registry.get_adapter_class(adapter_name)
     if not adapter_class:
         return Delivery(False, f"the {adapter_name} adapter is not registered")
     try:
-        response = await adapter_class({}).execute(
+        response = await adapter_class(adapter_config).execute(
             AdapterRequest(capability=capability, parameters=params)
         )
     except Exception as e:

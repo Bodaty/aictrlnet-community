@@ -2925,6 +2925,7 @@ async def _handle_upload_file(
 async def _handle_list_staged_files(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    from datetime import datetime
     from sqlalchemy import desc, select
 
     try:
@@ -2936,6 +2937,7 @@ async def _handle_list_staged_files(
         await db.execute(
             select(StagedFile)
             .where(StagedFile.user_id == user_id)
+            .where(StagedFile.expires_at > datetime.utcnow())  # naive UTC column
             .order_by(desc(StagedFile.created_at))
             .limit(min(int(arguments.get("limit", 50)), 500))
             .offset(int(arguments.get("offset", 0)))
@@ -2960,6 +2962,7 @@ async def _handle_get_staged_file(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     import base64
+    from datetime import datetime
     from sqlalchemy import select
 
     try:
@@ -2972,6 +2975,7 @@ async def _handle_get_staged_file(
             select(StagedFile).where(
                 StagedFile.id == arguments["file_id"],
                 StagedFile.user_id == user_id,  # IDOR defense
+                StagedFile.expires_at > datetime.utcnow(),  # naive UTC column
             )
         )
     ).scalar_one_or_none()

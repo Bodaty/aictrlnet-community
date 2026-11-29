@@ -40,6 +40,7 @@ try:
     import models.knowledge  # NEW: Knowledge system for intelligent assistant
     import models.staged_file  # NEW: File upload staging for workflows
     import models.personal_agent  # Personal agent config + memories
+    import models.public_submission  # Public entry point submissions (G105)
     # Note: base.py is excluded as it contains the Base class itself
     print("✅ Successfully imported all Community models")
 except Exception as e:
@@ -164,6 +165,10 @@ COMMUNITY_TABLES = {
     # Personal agent
     'personal_agent_configs',
     'personal_agent_memories',
+    # Per-tenant daily counters
+    'daily_counters',
+    # Public entry point submissions (G105)
+    'public_submissions',
 }
 
 def include_object(object, name, type_, reflected, compare_to):

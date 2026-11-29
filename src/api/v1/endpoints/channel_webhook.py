@@ -198,6 +198,16 @@ async def channel_webhook(
         # Non-message event (typing indicator, delivery receipt, etc.)
         return Response(status_code=200)
 
+    # --- Mail to a workflow's public entry address (G105) ---
+    # Ahead of linking and the unlinked-sender reply: a public entry answers
+    # anyone, linked or not, and never with "please link your account".
+    if channel_type == "email":
+        from services import public_entry
+
+        outcome = await public_entry.handle_inbound_email(message)
+        if outcome is not None:
+            return {"status": "received", "channel": channel_type}
+
     # --- Check for linking command ---
     link_match = _LINK_PATTERN.match((message.message_text or "").strip())
     if link_match:

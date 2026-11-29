@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 import aiosmtplib
+import httpx
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
@@ -44,15 +45,28 @@ class EmailAdapter(BaseAdapter):
         self.default_from_email = config.credentials.get("from_email", self.smtp_username) if config.credentials else None
         self.default_from_name = config.credentials.get("from_name", "AICtrlNet") if config.credentials else "AICtrlNet"
         
+        # Provider: "smtp" (default) or "sendgrid"
+        creds = config.credentials or {}
+        self.provider = creds.get("provider", "smtp")
+        self.sendgrid_api_key = creds.get("api_key") or config.api_key
+        
         # Skip validation in discovery mode
-        if not self.discovery_only and (not self.smtp_username or not self.smtp_password):
-            raise ValueError("SMTP username and password are required")
+        if not self.discovery_only:
+            if self.provider == "sendgrid":
+                if not self.sendgrid_api_key or not self.default_from_email:
+                    raise ValueError("SendGrid api_key and from_email are required")
+            elif not self.smtp_username or not self.smtp_password:
+                raise ValueError("SMTP username and password are required")
     
     async def initialize(self) -> None:
         """Initialize the email adapter."""
         # Skip initialization in discovery mode
         if self.discovery_only:
             logger.info("Email adapter initialized in discovery mode")
+            return
+        
+        if self.provider == "sendgrid":
+            logger.info("Email adapter initialized with SendGrid")
             return
         
         # Test SMTP connection
@@ -145,8 +159,68 @@ class EmailAdapter(BaseAdapter):
         else:
             raise ValueError(f"Unknown capability: {request.capability}")
     
+    async def _send_via_sendgrid(self, request: AdapterRequest) -> AdapterResponse:
+        start_time = datetime.utcnow()
+        params = request.parameters
+        try:
+            to_addresses = self._normalize_addresses(params["to"])
+            personalization: Dict[str, Any] = {"to": [{"email": a} for a in to_addresses]}
+            if cc := self._normalize_addresses(params.get("cc", [])):
+                personalization["cc"] = [{"email": a} for a in cc]
+            if bcc := self._normalize_addresses(params.get("bcc", [])):
+                personalization["bcc"] = [{"email": a} for a in bcc]
+            sender: Dict[str, Any] = {"email": params.get("from_email", self.default_from_email)}
+            if from_name := params.get("from_name", self.default_from_name):
+                sender["name"] = from_name
+            content = [{"type": "text/plain", "value": params["body"]}]
+            if params.get("body_html"):
+                content.append({"type": "text/html", "value": params["body_html"]})
+            payload: Dict[str, Any] = {
+                "personalizations": [personalization],
+                "from": sender,
+                "subject": params["subject"],
+                "content": content,
+            }
+            if reply_to := params.get("reply_to"):
+                payload["reply_to"] = {"email": reply_to}
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    "https://api.sendgrid.com/v3/mail/send",
+                    headers={"Authorization": f"Bearer {self.sendgrid_api_key}"},
+                    json=payload,
+                )
+            duration_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
+            if not 200 <= resp.status_code < 300:
+                logger.error(f"SendGrid rejected email: {resp.status_code}")
+                return AdapterResponse(
+                    request_id=request.id,
+                    capability=request.capability,
+                    status="error",
+                    error=f"SendGrid returned HTTP {resp.status_code}: {resp.text[:200]}",
+                    duration_ms=duration_ms,
+                )
+            return AdapterResponse(
+                request_id=request.id,
+                capability=request.capability,
+                status="success",
+                data={"sent": True, "recipients": to_addresses + cc + bcc,
+                      "message_id": resp.headers.get("x-message-id")},
+                duration_ms=duration_ms,
+            )
+        except Exception as e:
+            logger.error(f"Failed to send email via SendGrid: {str(e)}")
+            return AdapterResponse(
+                request_id=request.id,
+                capability=request.capability,
+                status="error",
+                error=str(e) or type(e).__name__,
+                duration_ms=(datetime.utcnow() - start_time).total_seconds() * 1000,
+            )
+
     async def _handle_send_email(self, request: AdapterRequest) -> AdapterResponse:
         """Handle sending a single email."""
+        if self.provider == "sendgrid":
+            return await self._send_via_sendgrid(request)
         start_time = datetime.utcnow()
         
         try:

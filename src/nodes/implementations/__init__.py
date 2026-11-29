@@ -31,6 +31,10 @@ from .doc_generation_node import DocGenerationNode
 from .browser_automation_node import BrowserAutomationNode
 from .approval_stub_node import ApprovalNode
 
+from .public_reply_node import PublicReplyNode
+from .public_purge_node import PublicEntryPurgeNode
+from .public_review_sample_node import PublicEntryReviewSampleNode
+
 __all__ = [
     "TaskNode",
     "StartNode",
@@ -51,4 +55,7 @@ __all__ = [
     "DocGenerationNode",
     "BrowserAutomationNode",
     "ApprovalNode",
+    "PublicReplyNode",
+    "PublicEntryPurgeNode",
+    "PublicEntryReviewSampleNode",
 ]

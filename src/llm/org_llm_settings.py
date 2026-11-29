@@ -7,7 +7,7 @@ Fallback chain: Node-specific → Org default → System default → Error
 """
 
 import logging
-from typing import Optional, Dict, List, Any
+from typing import Optional, Dict, List, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
@@ -44,6 +44,10 @@ class OrgLLMSettings(BaseModel):
         description="Fallback provider if preferred is unavailable"
     )
     fallback_model: Optional[str] = None
+    preferred_effort: Optional[Literal["low", "medium", "high", "xhigh", "max"]] = Field(
+        None,
+        description="Reasoning effort asked of models that take one (Claude), when a step names none"
+    )
 
     # API key references — maps provider name to credential ID (not raw keys)
     api_key_refs: Dict[str, str] = Field(

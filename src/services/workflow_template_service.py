@@ -41,6 +41,22 @@ from core.exceptions import NotFoundError, ForbiddenError, ValidationError
 
 logger = logging.getLogger(__name__)
 
+# Template metadata a workflow made from the template keeps in its own metadata
+# column, where the code that reads it looks first (``public_entry``: the public
+# front door, services/public_entry).
+PROMOTED_TEMPLATE_METADATA = ("public_entry",)
+
+
+def promoted_template_metadata(definition: Any) -> Dict[str, Any]:
+    """The ``PROMOTED_TEMPLATE_METADATA`` objects in a template definition's metadata."""
+    import copy
+
+    metadata = definition.get("metadata") if isinstance(definition, dict) else None
+    if not isinstance(metadata, dict):
+        return {}
+    return {key: copy.deepcopy(metadata[key]) for key in PROMOTED_TEMPLATE_METADATA
+            if isinstance(metadata.get(key), dict)}
+
 
 def load_contained_template(definition_path: str, roots) -> Dict[str, Any]:
     """Load a template JSON from the first root that contains it.
@@ -649,9 +665,11 @@ class WorkflowTemplateService:
         from core.tenant_context import get_current_tenant_id
         from datetime import datetime
         
-        # Merge template metadata with enhancement metadata
+        # Merge template metadata with enhancement metadata. The template is a
+        # response model with no metadata attribute: what the template file
+        # declares is in its definition.
         full_metadata = {
-            **(template.metadata if hasattr(template, 'metadata') and template.metadata else {}),
+            **promoted_template_metadata(template.workflow_definition),
             **enhanced_metadata
         }
         
