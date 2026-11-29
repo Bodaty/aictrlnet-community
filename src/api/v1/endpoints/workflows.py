@@ -4,6 +4,7 @@ import logging
 import time
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -126,6 +127,123 @@ async def _authorize_workflow_change(db, workflow_id, current_user):
     wf = await _authorize_workflow(db, workflow_id, current_user)
     _refuse_granted_change(wf, current_user)
     return wf
+
+
+# --- run-as owner hand-over (services.run_as_handover) --------------------------------------
+
+
+class RunAsHandoverRequest(BaseModel):
+    to_user_id: str
+
+
+async def _run_as_caller(db, current_user):
+    """The caller's id and whether they administer the tenant the session acts in."""
+    from core.iam_access import iam_caller
+
+    caller = await iam_caller(db, current_user)
+    if not caller.user_id:
+        raise HTTPException(status_code=401, detail="Sign in to change a workflow's owner")
+    return caller.user_id, caller.sees_all
+
+
+async def _run_as_view(db, wf, actor, is_admin) -> Dict[str, Any]:
+    from services import run_as_handover
+
+    view = run_as_handover.state(wf, actor, is_admin)
+    names = await run_as_handover.user_names(db, view["owner_id"], view["pending_user_id"], view["requested_by"])
+    return run_as_handover.with_names(view, names)
+
+
+async def _run_as_action(db, workflow_id, current_user, action, *args):
+    from services import run_as_handover
+
+    wf = await _authorize_workflow(db, workflow_id, current_user)
+    actor, is_admin = await _run_as_caller(db, current_user)
+    try:
+        if action == "offer":
+            await run_as_handover.offer(db, [wf], actor, is_admin, *args)
+        elif action in ("cancel", "clear"):
+            await getattr(run_as_handover, action)(db, [wf], actor, is_admin)
+        else:
+            await getattr(run_as_handover, action)(db, [wf], actor)
+    except run_as_handover.HandoverError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await _run_as_view(db, wf, actor, is_admin)
+
+
+@router.get("/run-as/offers")
+async def run_as_offers(db: AsyncSession = Depends(get_db), current_user=Depends(get_current_active_user)):
+    """Ownership offers waiting for the caller, one per solution batch or workflow."""
+    from core.database import session_tenant
+    from services import run_as_handover
+
+    actor, _ = await _run_as_caller(db, current_user)
+    offers = await run_as_handover.offers_for(db, actor, session_tenant(db))
+    names = await run_as_handover.user_names(db, *[o["requested_by"] for o in offers])
+    return [{**o, "requested_by_name": names.get(o["requested_by"])} for o in offers]
+
+
+@router.get("/{workflow_id}/run-as")
+async def get_run_as(workflow_id: str, db: AsyncSession = Depends(get_db),
+                     current_user=Depends(get_current_active_user)):
+    """Who the workflow's unattended runs act as, any open offer, and what the caller may do."""
+    wf = await _authorize_workflow(db, workflow_id, current_user)
+    actor, is_admin = await _run_as_caller(db, current_user)
+    return await _run_as_view(db, wf, actor, is_admin)
+
+
+@router.get("/{workflow_id}/run-as/candidates")
+async def run_as_candidates(workflow_id: str, db: AsyncSession = Depends(get_db),
+                            current_user=Depends(get_current_active_user)):
+    """Who the caller can offer this workflow to: active users of the caller's own organisation.
+
+    A user list open to non-administrators, so it is as narrow as it can be: only the tenant the
+    caller's session acts in (a workflow of another tenant is refused, superusers included), only
+    to someone who may offer this workflow (its owner or an administrator), and only id, name and
+    email."""
+    from core.database import session_tenant
+    from services import run_as_handover
+
+    wf = await _authorize_workflow(db, workflow_id, current_user)
+    tenant = session_tenant(db)
+    if str(wf.tenant_id or "default-tenant") != str(tenant):
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    actor, is_admin = await _run_as_caller(db, current_user)
+    if not run_as_handover.state(wf, actor, is_admin)["can_offer"]:
+        raise HTTPException(status_code=403, detail="Only the workflow's owner or an administrator can hand it over")
+    return await run_as_handover.candidates(db, tenant, exclude=wf.run_as_user_id)
+
+
+@router.post("/{workflow_id}/run-as/handover")
+async def offer_run_as(workflow_id: str, body: RunAsHandoverRequest, db: AsyncSession = Depends(get_db),
+                       current_user=Depends(get_current_active_user)):
+    """Offer the workflow's ownership to another user of the organisation; they must accept."""
+    return await _run_as_action(db, workflow_id, current_user, "offer", body.to_user_id)
+
+
+@router.post("/{workflow_id}/run-as/accept")
+async def accept_run_as(workflow_id: str, db: AsyncSession = Depends(get_db),
+                        current_user=Depends(get_current_active_user)):
+    return await _run_as_action(db, workflow_id, current_user, "accept")
+
+
+@router.post("/{workflow_id}/run-as/decline")
+async def decline_run_as(workflow_id: str, db: AsyncSession = Depends(get_db),
+                         current_user=Depends(get_current_active_user)):
+    return await _run_as_action(db, workflow_id, current_user, "decline")
+
+
+@router.post("/{workflow_id}/run-as/cancel")
+async def cancel_run_as(workflow_id: str, db: AsyncSession = Depends(get_db),
+                        current_user=Depends(get_current_active_user)):
+    return await _run_as_action(db, workflow_id, current_user, "cancel")
+
+
+@router.delete("/{workflow_id}/run-as")
+async def clear_run_as(workflow_id: str, db: AsyncSession = Depends(get_db),
+                       current_user=Depends(get_current_active_user)):
+    """An administrator removes the owner: scheduled runs then carry no saved keys."""
+    return await _run_as_action(db, workflow_id, current_user, "clear")
 
 
 @router.get("/create")

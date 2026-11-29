@@ -69,6 +69,13 @@ class WorkflowDefinition(Base, UUIDMixin, TimestampMixin, TenantMixin):
     run_as_user_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # An open hand-over offer: only this user can accept it (migration hb1ow2nr3ev4).
+    run_as_pending_user_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    run_as_requested_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    run_as_requested_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    run_as_batch_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     
     # Relationships. Not loaded with the definition: a workflow's whole run
     # history (and, through each run, its steps) grows without bound, and

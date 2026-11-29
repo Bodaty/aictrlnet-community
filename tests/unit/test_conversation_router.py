@@ -96,14 +96,34 @@ def test_non_english_never_acts():
     assert route("¿Puedes crear un flujo de trabajo?").mode != ACT
 
 
-def test_long_input_routes_in_linear_time():
-    # route_ms (5) is a measured budget; this guards the clause split against
-    # quadratic backtracking (100 ms at 10k spaces before the fix). The API
-    # caps content at 10k characters; channels may not.
-    for message in (" " * 10_000, "word " * 2_000, "a - " * 2_500):
+def _best_time(fn, arg, repeats=5):
+    best = float("inf")
+    for _ in range(repeats):
         started = time.perf_counter()
-        route(message)
-        assert (time.perf_counter() - started) * 1000 < 25
+        fn(arg)
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+def _growth(fn, unit, n):
+    """How much longer fn takes on 10x the input: about 10 when linear, about 100 when quadratic."""
+    return _best_time(fn, unit * (10 * n)) / max(_best_time(fn, unit * n), 1e-6)
+
+
+def test_long_input_routes_in_linear_time():
+    # Guards the clause split against quadratic backtracking (100 ms at 10k spaces before the
+    # fix). The API caps content at 10k characters; channels may not. A ratio, not milliseconds,
+    # so a loaded machine (the parallel gate) can't fail it.
+    for unit, n in ((" ", 1_000), ("word ", 200), ("a - ", 250)):
+        assert _growth(route, unit, n) < 30, repr(unit)
+
+
+def test_the_growth_check_tells_quadratic_from_linear():
+    def quadratic(text):
+        return sum(1 for i in range(len(text)) for _ in range(i))
+
+    assert _growth(quadratic, " ", 300) > 30
+    assert _growth(len, " ", 1_000) < 30
 
 
 # --- T4b: a pending proposal (review findings 4 and 13) -----------------------

@@ -54,6 +54,12 @@ def db_activity(label: str) -> Iterator[None]:
         _db_activity.reset(token)
 
 
+def activity_application_name(engine_name: str) -> str:
+    """The application_name a connection of ``engine_name`` shows for the current task's work."""
+    activity = _db_activity.get()
+    return f"{engine_name}:{activity}"[:63] if activity else engine_name
+
+
 def connection_server_settings(role: str = "pool") -> Dict[str, str]:
     """Connect-time settings for an engine: the RLS defaults plus a name pg_stat_activity shows.
 
@@ -140,11 +146,10 @@ def _apply_bound_tenant(session, transaction, connection):
         params["tenant_id"] = tenant_id
     if session.info.get("is_admin"):
         calls.append("set_config('app.is_admin', 'true', true)")
-    activity = _db_activity.get()
-    if activity:
+    if _db_activity.get():
         base = session.info.get("db_engine_name") or connection_server_settings("pool")["application_name"]
         calls.append("set_config('application_name', :application_name, true)")
-        params["application_name"] = f"{base}:{activity}"[:63]
+        params["application_name"] = activity_application_name(base)
     if calls:
         connection.execute(text("SELECT " + ", ".join(calls)), params)
 
