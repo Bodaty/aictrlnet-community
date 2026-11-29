@@ -669,7 +669,9 @@ class AIProcessNode(BaseNode):
                 action="model_invoked",
                 model_id=str(model_name) if model_name else None,
                 user_id=context.get("user_id"),
-                workflow_id=context.get("workflow_id"),
+                # A run's step context names the run as workflow_id (base_node); the row
+                # records the definition there and the run in details.
+                workflow_id=context.get("workflow_definition_id") or context.get("workflow_id"),
                 task_id=self.config.id,
                 tokens_used=tokens_used or None,
                 response_time=response_time_s,
@@ -678,6 +680,7 @@ class AIProcessNode(BaseNode):
                 details={
                     "ai_task": ai_task,
                     "adapter_id": adapter_id,
+                    "execution_id": context.get("workflow_instance_id"),
                     "node_name": self.config.name,
                     "prompt_tokens": usage.get("prompt_tokens"),
                     "completion_tokens": usage.get("completion_tokens"),
@@ -761,6 +764,25 @@ class AIProcessNode(BaseNode):
         return available[0]
     
     @staticmethod
+    def _usage_and_model(response: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+        """The token usage and model a step's output reports, which its audit row and metering
+        read: the response's own, else its token count and the model the step asked for."""
+        data = response.data or {}
+        tokens = getattr(response, "tokens_used", None)
+        return {
+            "usage": data.get("usage") or ({"total_tokens": tokens} if tokens else {}),
+            "model": data.get("model") or params.get("model"),
+        }
+
+    @staticmethod
+    def _registers(adapter: Any, capability: str) -> bool:
+        """Whether the adapter registers this capability; True when it can't say."""
+        try:
+            return capability in {cap.name for cap in adapter.get_capabilities()}
+        except Exception:
+            return True
+
+    @staticmethod
     def _request_flags(params: Dict[str, Any]) -> Dict[str, Any]:
         return params.get("_adapter_request_flags") or {}
 
@@ -778,34 +800,37 @@ class AIProcessNode(BaseNode):
         # R-09: an image or PHI-pipeline call that fails must fail; a text-only
         # chat retry would drop the image and come back with model-invented text.
         no_text_retry = bool(request_flags.get("phi_pipeline") or request_flags.get("images"))
-        request = AdapterRequest(capability=capability, parameters=parameters, **request_flags)
-        try:
-            response = await adapter.execute(request)
-            if response.status != "error":
-                _normalize_response_text(response)
-                return response
-            if no_text_retry:
+        # An adapter that registers no such capability (vLLM has no `generate`) is asked for its
+        # chat capability straight away: asking first only fails, warns and retries every call.
+        if no_text_retry or self._registers(adapter, capability):
+            request = AdapterRequest(capability=capability, parameters=parameters, **request_flags)
+            try:
+                response = await adapter.execute(request)
+                if response.status != "error":
+                    _normalize_response_text(response)
+                    return response
+                if no_text_retry:
+                    logger.warning(
+                        f"Adapter capability '{capability}' returned error status "
+                        f"({getattr(response, 'error_code', None)}); not retried"
+                    )
+                    return response
                 logger.warning(
                     f"Adapter capability '{capability}' returned error status "
-                    f"({getattr(response, 'error_code', None)}); not retried"
+                    f"({getattr(response, 'error', None)}); retrying as chat"
                 )
-                return response
-            logger.warning(
-                f"Adapter capability '{capability}' returned error status "
-                f"({getattr(response, 'error', None)}); retrying as chat"
-            )
-        except PHIEgressRefused:
-            raise  # R-04: the chat retry would be a second egress attempt
-        except Exception as primary_error:
-            if no_text_retry:
+            except PHIEgressRefused:
+                raise  # R-04: the chat retry would be a second egress attempt
+            except Exception as primary_error:
+                if no_text_retry:
+                    logger.warning(
+                        f"Adapter capability '{capability}' failed ({type(primary_error).__name__}); not retried"
+                    )
+                    raise
                 logger.warning(
-                    f"Adapter capability '{capability}' failed ({type(primary_error).__name__}); not retried"
+                    f"Adapter capability '{capability}' failed "
+                    f"({type(primary_error).__name__}: {primary_error}); retrying as chat"
                 )
-                raise
-            logger.warning(
-                f"Adapter capability '{capability}' failed "
-                f"({type(primary_error).__name__}: {primary_error}); retrying as chat"
-            )
 
         # Fallback: retry as the chat-style capability this adapter registers
         # (chat_completion for Claude/OpenAI/Azure, chat for Ollama/Gemini/Cohere)
@@ -1142,7 +1167,8 @@ class AIProcessNode(BaseNode):
         sentiment = response.data.get("text", "").strip().lower()
         return {
             "sentiment": sentiment,
-            "confidence": 0.8
+            "confidence": 0.8,
+            **self._usage_and_model(response, params),
         }
 
         # Extract classification result (unreachable but kept for native support)
@@ -1204,7 +1230,8 @@ class AIProcessNode(BaseNode):
             return {
                 "category": category,
                 "confidence": 0.8,
-                "multi_label": False
+                "multi_label": False,
+                **self._usage_and_model(response, params),
             }
         
         # Extract classification results
@@ -1272,7 +1299,8 @@ class AIProcessNode(BaseNode):
 
         return {
             "summary": response.data.get("text", ""),
-            "method": "generation"
+            "method": "generation",
+            **self._usage_and_model(response, params),
         }
     
     async def _process_entity_extraction(self, adapter: Any, input_data: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1328,7 +1356,8 @@ Text: {text}"""
         
         return {
             "entities": entities,
-            "entity_count": sum(len(v) for v in entities.values())
+            "entity_count": sum(len(v) for v in entities.values()),
+            **self._usage_and_model(response, params),
         }
     
     async def _process_embeddings(self, adapter: Any, input_data: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1366,7 +1395,8 @@ Text: {text}"""
         return {
             "embeddings": embeddings,
             "dimensions": len(embeddings[0]) if embeddings else 0,
-            "count": len(embeddings)
+            "count": len(embeddings),
+            **self._usage_and_model(response, params),
         }
     
     async def _process_translation(self, adapter: Any, input_data: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1407,7 +1437,8 @@ Text: {text}"""
         return {
             "translated_text": response.data.get("text", ""),
             "source_language": source_lang,
-            "target_language": target_lang
+            "target_language": target_lang,
+            **self._usage_and_model(response, params),
         }
     
     async def _process_qa(self, adapter: Any, input_data: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1452,7 +1483,8 @@ Answer:"""
         return {
             "answer": response.data.get("text", ""),
             "question": question,
-            "has_context": context is not None
+            "has_context": context is not None,
+            **self._usage_and_model(response, params),
         }
     
     async def _process_custom(

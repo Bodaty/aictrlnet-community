@@ -18,8 +18,9 @@ from nodes.models import NodeConfig, NodeType
 class _StubAdapter:
     """Validates capability like BaseAdapter.validate_request; chat-style reply."""
 
-    def __init__(self, capability_names):
+    def __init__(self, capability_names, failing=()):
         self._capability_names = list(capability_names)
+        self._failing = set(failing)
         self.requests = []
 
     def get_capabilities(self):
@@ -29,6 +30,8 @@ class _StubAdapter:
         self.requests.append(request)
         if request.capability not in self._capability_names:
             raise ValueError(f"Unknown capability: {request.capability}")
+        if request.capability in self._failing:
+            raise RuntimeError(f"{request.capability} is down")
         return AdapterResponse(
             request_id=request.id,
             capability=request.capability,
@@ -77,12 +80,25 @@ async def test_call_adapter_template_hardcoded_claude_model_regression(node):
 
 
 async def test_call_adapter_logs_primary_capability_failure(node, caplog):
-    adapter = _StubAdapter(["chat_completion"])
+    adapter = _StubAdapter(["generate", "chat_completion"], failing=["generate"])
 
     with caplog.at_level(logging.WARNING, logger="nodes.implementations.ai_process_node"):
         await node._call_adapter(adapter, "generate", {"prompt": "hi", "model": "claude-3-sonnet-20240229"})
 
     assert any("generate" in record.getMessage() for record in caplog.records)
+
+
+async def test_call_adapter_goes_straight_to_chat_when_generate_is_not_registered(node, caplog):
+    # vLLM registers chat_completion and list_models only: asking it for generate cost every AI
+    # step a failed request, a warning and a retry.
+    adapter = _StubAdapter(["chat_completion", "list_models"])
+
+    with caplog.at_level(logging.WARNING, logger="nodes.implementations.ai_process_node"):
+        response = await node._call_adapter(adapter, "generate", {"prompt": "hi", "model": "vllm:qwen"})
+
+    assert response.data["text"] == "stub reply"
+    assert [r.capability for r in adapter.requests] == ["chat_completion"]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 async def test_default_model_prefers_org_setting(monkeypatch, node):
