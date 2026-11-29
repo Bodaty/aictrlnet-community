@@ -55,6 +55,11 @@ async def handle_mcp_messages(
         # Extract the last message as the prompt
         if not request.messages:
             raise HTTPException(status_code=400, detail="No messages provided")
+        if request.messages[-1].role == "assistant":
+            # It used to become the prompt as if the user had written it.
+            raise HTTPException(
+                status_code=400,
+                detail="Messages must end with a user message; an assistant-turn prefill isn't supported")
         
         prompt = request.messages[-1].content
         
@@ -99,6 +104,8 @@ async def handle_mcp_messages(
             ) if response.tokens_used else None
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"MCP message handling failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))

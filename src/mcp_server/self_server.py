@@ -40,6 +40,8 @@ from sqlalchemy.pool import NullPool
 
 from core.config import get_settings
 from core.tenant_context import DEFAULT_TENANT_ID
+from core.database import connection_server_settings
+from core.db_capacity import unpooled_connection_permit
 
 from . import observability
 
@@ -87,6 +89,7 @@ def get_audit_engine():
             poolclass=NullPool,
             connect_args={
                 "server_settings": {
+                    **connection_server_settings("audit"),
                     "app.current_tenant_id": DEFAULT_TENANT_ID,
                 }
             },
@@ -127,9 +130,12 @@ async def audit_session() -> AsyncIterator[AsyncSession]:
             f"{AUDIT_ACQUIRE_TIMEOUT_S}s ({AUDIT_MAX_CONCURRENCY} already in flight)"
         ) from e
     try:
-        async with _get_session_maker()() as session:
-            await session.execute(text("SET LOCAL app.is_admin = 'true'"))
-            yield session
+        # Also one of the process's UNPOOLED_DB_CONNECTIONS slots (core.db_capacity).
+        async with unpooled_connection_permit():
+            async with _get_session_maker()() as session:
+                session.info["db_engine_name"] = connection_server_settings("audit")["application_name"]
+                await session.execute(text("SET LOCAL app.is_admin = 'true'"))
+                yield session
     finally:
         sem.release()
 

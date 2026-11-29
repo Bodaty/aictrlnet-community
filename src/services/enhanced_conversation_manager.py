@@ -40,6 +40,28 @@ def _get_llm_service():
     return _llm_service_singleton
 
 
+def synthesis_messages(messages: List[Dict[str, Any]], tool_calls: List[Any], tool_results: List[Any]) -> List[Dict[str, Any]]:
+    """The request that asks the model to put this turn's tool results into words.
+
+    The results go in as text, in a user turn after the conversation, because the synthesis call
+    defines no tools: tool_use / tool_result blocks there need matching ids and tool definitions,
+    which a call parsed from text doesn't have, and Claude rejects them (the conversation then fell
+    back to the model-free summary). Ends with a user turn, as every provider accepts.
+    """
+    import json as _json
+
+    lines = []
+    for call, result in zip(tool_calls, tool_results):
+        outcome = result.data if result.success else {"error": result.error}
+        lines.append(f"- {call.name} {_json.dumps(call.arguments or {}, default=str)[:500]} -> "
+                     f"{_json.dumps(outcome, default=str)[:2000]}")
+    return list(messages) + [{
+        "role": "user",
+        "content": "You ran these tools for my last message. Tell me what happened, using only "
+                   "these results:\n" + "\n".join(lines),
+    }]
+
+
 class EnhancedConversationService(ConversationManagerService):
     """
     Extends existing conversation service with system knowledge grounding.
@@ -2827,20 +2849,8 @@ Response (just the sentence, no quotes):"""
                 # =====================================================================
                 # Phase 2: LLM synthesizes tool results into natural response (streamed)
                 # =====================================================================
-                synthesis_messages = list(messages)
-                synthesis_messages.append({
-                    "role": "assistant", "content": "",
-                    "tool_calls": [{"name": tc.name, "arguments": tc.arguments}
-                                   for tc in tool_calls_to_execute[:len(tool_results)]]
-                })
-                for result in tool_results:
-                    synthesis_messages.append({
-                        "role": "tool",
-                        "content": _json.dumps(
-                            result.data if result.success else {"error": result.error},
-                            default=str
-                        )[:2000]
-                    })
+                synthesis_request = synthesis_messages(
+                    messages, tool_calls_to_execute[:len(tool_results)], tool_results)
 
                 accumulated_text = ""
                 await self.db.close()  # Release DB before second LLM call
@@ -2864,7 +2874,7 @@ Response (just the sentence, no quotes):"""
                 else:
                     try:
                         async for event in bounded_stream(self._enhanced_llm_service.generate_with_tools_stream(
-                            prompt=None, tools=[], messages=synthesis_messages,
+                            prompt=None, tools=[], messages=synthesis_request,
                             temperature=0.5, user_settings=user_settings,
                             org_settings=org_settings,
                         ), trace.round_timeout_s(synthesis=True)):

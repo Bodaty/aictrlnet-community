@@ -304,6 +304,13 @@ class Settings(BaseSettings):
     # Override via env var if you change worker count.
     MAX_CONNECTIONS_COUNT: int = Field(default=10)
     MAX_OVERFLOW_COUNT: int = Field(default=10)
+    # Seconds a request waits for a pooled connection (or an unpooled slot) before it gets a 503.
+    DB_POOL_TIMEOUT: int = Field(default=30)
+    # Connections held at once per process by the engines outside the pool (system_session and
+    # the MCP audit engine, both NullPool). Hosted sets 1 so every revision fits Cloud SQL's ~22.
+    UNPOOLED_DB_CONNECTIONS: int = Field(default=8)
+    # Postgres ends a session idle inside a transaction this long (ms); 0 leaves it to Postgres.
+    DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: int = Field(default=0)
     MIN_CONNECTIONS_COUNT: int = Field(default=5)
 
     # Approvals feature flags (PR 1 of approvals workstream).

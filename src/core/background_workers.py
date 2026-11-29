@@ -42,3 +42,41 @@ async def start_worker(name: str, start: Callable[[], Union[None, Awaitable[None
         await result
     record_started(name)
     return True
+
+
+class Backoff:
+    """How long a poller sleeps before its next tick, backing off while the database is down.
+
+    A poller calls ``succeeded()`` after a good tick and ``failed(exc)`` after a bad one. When the
+    error means no database connection could be had (``core.db_capacity.is_db_unavailable``: a full
+    pool, too many connections, a refused or timed-out connect), ``failed`` logs one warning line
+    and returns True, and ``delay()`` doubles from the tick interval up to ``cap_seconds``; the
+    poller should not log a traceback for it. Any other error returns False and leaves the delay
+    alone, so the caller logs it as before.
+    """
+
+    def __init__(self, name: str, tick_seconds: float, cap_seconds: float = 300.0):
+        self.name = name
+        self.tick_seconds = tick_seconds
+        self.cap_seconds = max(cap_seconds, tick_seconds)
+        self.failures = 0
+
+    def succeeded(self) -> None:
+        if self.failures:
+            logger.info("%s: database reachable again after %d failed tick(s)", self.name, self.failures)
+        self.failures = 0
+
+    def failed(self, exc: BaseException) -> bool:
+        from core.db_capacity import is_db_unavailable
+
+        if not is_db_unavailable(exc):
+            return False
+        self.failures += 1
+        logger.warning("%s: database unavailable (%s: %s); next tick in %.0fs", self.name,
+                       type(exc).__name__, exc, self.delay())
+        return True
+
+    def delay(self) -> float:
+        if not self.failures:
+            return self.tick_seconds
+        return min(self.cap_seconds, self.tick_seconds * (2 ** self.failures))

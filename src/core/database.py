@@ -1,6 +1,8 @@
 """Database configuration with async SQLAlchemy."""
 
-from typing import AsyncGenerator, AsyncIterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import AsyncGenerator, AsyncIterator, Dict, Iterator, Optional
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     create_async_engine,
@@ -36,6 +38,36 @@ _SESSION_DEFAULTS = {
 }
 
 
+# What the current task is doing, for pg_stat_activity: a background worker names itself with
+# db_activity(), and its transactions show application_name "<engine name>:<worker>". Requests
+# leave it unset, so their connections show the engine name alone.
+_db_activity: ContextVar[Optional[str]] = ContextVar("db_activity", default=None)
+
+
+@contextmanager
+def db_activity(label: str) -> Iterator[None]:
+    """Name the database work this task (and tasks it starts) does, while the block runs."""
+    token = _db_activity.set(label)
+    try:
+        yield
+    finally:
+        _db_activity.reset(token)
+
+
+def connection_server_settings(role: str = "pool") -> Dict[str, str]:
+    """Connect-time settings for an engine: the RLS defaults plus a name pg_stat_activity shows.
+
+    ``role`` is ``pool`` for the request pool, ``system`` and ``audit`` for the unpooled engines.
+    """
+    settings = get_settings()
+    name = f"aictrlnet-{settings.EDITION.lower()}" + ("" if role == "pool" else f"-{role}")
+    server_settings = {**_SESSION_DEFAULTS, "application_name": name}
+    if settings.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS > 0:
+        server_settings["idle_in_transaction_session_timeout"] = str(
+            settings.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)
+    return server_settings
+
+
 def get_engine():
     """Get or create the async engine."""
     global _engine
@@ -53,7 +85,7 @@ def get_engine():
                 echo=False,
                 future=True,
                 poolclass=NullPool,
-                connect_args={"server_settings": _SESSION_DEFAULTS},
+                connect_args={"server_settings": connection_server_settings("pool")},
             )
             return _engine
         _engine = create_async_engine(
@@ -74,8 +106,8 @@ def get_engine():
             max_overflow=getattr(settings, "MAX_OVERFLOW_COUNT", 10),
             pool_pre_ping=True,
             pool_recycle=300,
-            pool_timeout=30,
-            connect_args={"server_settings": _SESSION_DEFAULTS},
+            pool_timeout=settings.DB_POOL_TIMEOUT,
+            connect_args={"server_settings": connection_server_settings("pool")},
         )
     return _engine
 
@@ -100,14 +132,21 @@ def session_tenant(session: AsyncSession) -> str:
 
 @event.listens_for(Session, "after_begin")
 def _apply_bound_tenant(session, transaction, connection):
+    # One round trip for every transaction-local setting this transaction needs.
+    calls, params = [], {}
     tenant_id = session.info.get("tenant_id")
     if tenant_id:
-        connection.execute(
-            text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"),
-            {"tenant_id": tenant_id},
-        )
+        calls.append("set_config('app.current_tenant_id', :tenant_id, true)")
+        params["tenant_id"] = tenant_id
     if session.info.get("is_admin"):
-        connection.execute(text("SELECT set_config('app.is_admin', 'true', true)"))
+        calls.append("set_config('app.is_admin', 'true', true)")
+    activity = _db_activity.get()
+    if activity:
+        base = session.info.get("db_engine_name") or connection_server_settings("pool")["application_name"]
+        calls.append("set_config('application_name', :application_name, true)")
+        params["application_name"] = f"{base}:{activity}"[:63]
+    if calls:
+        connection.execute(text("SELECT " + ", ".join(calls)), params)
 
 
 def get_session_maker():

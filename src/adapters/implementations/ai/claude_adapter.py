@@ -62,6 +62,16 @@ def _output_config(model: str, requested_effort: Optional[str]) -> Optional[Dict
     return None
 
 
+def _require_user_last(messages: List[Dict[str, Any]]) -> None:
+    """Claude Opus 4.6 and later answer 400 to a request ending with the assistant's turn (a
+    prefill). Say so before calling the API, and don't change what the caller asked: put the
+    shape the prefill forced into the system prompt or structured output instead."""
+    if messages and messages[-1].get("role") == "assistant":
+        raise ValueError(
+            "A Claude request must end with a user message: current models don't accept an "
+            "assistant-turn prefill. Ask for the format in the system prompt or structured output.")
+
+
 def _forced_tool_instruction(tool_choice: Optional[str]) -> Optional[str]:
     if not tool_choice or tool_choice in ("auto", "none"):
         return None
@@ -352,6 +362,7 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
         try:
             # Convert messages to Claude format
             messages = self._convert_messages(request.parameters["messages"])
+            _require_user_last(messages)
             
             # Extract system message if present
             system = request.parameters.get("system")
@@ -667,6 +678,8 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                 api_messages.append({"role": "assistant", "content": content})
             else:
                 api_messages.append({"role": msg["role"], "content": msg["content"]})
+
+        _require_user_last(api_messages)
 
         # Build request payload
         payload = {
