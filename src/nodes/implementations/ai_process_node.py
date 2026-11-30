@@ -32,6 +32,33 @@ from core.phi_egress import (
 logger = logging.getLogger(__name__)
 
 
+class _FailureCounter:
+    """How often an AI step's bookkeeping failed, in this process.
+
+    Also exported as a Prometheus counter where prometheus_client is installed.
+    """
+
+    def __init__(self, name: str, documentation: str) -> None:
+        self.count = 0
+        try:
+            from prometheus_client import Counter
+            self._metric = Counter(name, documentation)
+        except Exception:
+            self._metric = None
+
+    def inc(self) -> None:
+        self.count += 1
+        if self._metric is not None:
+            self._metric.inc()
+
+
+AI_USAGE_WRITE_FAILED = _FailureCounter(
+    "aictrlnet_ai_usage_write_failed_total", "AI step usage or audit rows that could not be written")
+# The billing-period call limit fails open: a check that errors lets the call through.
+AI_LIMIT_CHECK_FAILED = _FailureCounter(
+    "aictrlnet_ai_limit_check_failed_total", "AI step call-limit checks that errored and let the call through")
+
+
 _JSON_LIKE_PREFIX = re.compile(r"^\s*[\{\[]")
 _CODE_FENCE = re.compile(r"^```(?:json|JSON)?\s*\n?(.*?)\n?```\s*$", re.DOTALL)
 
@@ -398,14 +425,28 @@ class AIProcessNode(BaseNode):
                 )
             else:
                 raise ValueError(f"Unsupported AI task: {ai_task}")
-        except Exception:
-            # A call that was made still cost money, though the step failed after it.
-            await self._record_ai_spend(tenant_id)
+        except Exception as exc:
+            # A call that was made still cost money, though the step failed after it, and a
+            # failed call is metered and audited like one that answered.
+            error = f"{type(exc).__name__}: {exc}"[:1000]
+            spend = await self._record_ai_spend(tenant_id) or 0.0
+            await self._record_ai_usage(
+                adapter_id=adapter_id, ai_task=ai_task, output_data={}, context=context,
+                tenant_id=tenant_id, cost_usd=spend, status="error", error=error)
+            await self._audit_llm_call(
+                adapter_id=adapter_id, ai_task=ai_task, output_data={}, context=context,
+                tenant_id=tenant_id, response_time_s=time.monotonic() - _llm_started_at,
+                status="error", error_message=error)
             raise
 
         logger.debug(f"AI node {self.config.id} output keys: {list(output_data.keys())}, task={ai_task}")
 
-        # Track LLM usage for metering (Business+ only)
+        spend = await self._record_ai_spend(tenant_id) or 0.0
+        await self._record_ai_usage(
+            adapter_id=adapter_id, ai_task=ai_task, output_data=output_data, context=context,
+            tenant_id=tenant_id, cost_usd=spend, status=_llm_status, error=_llm_error)
+
+        # Usage counters for plan limits (Business+ only)
         await self._track_llm_call(adapter_id, ai_task, output_data, tenant_id)
 
         # AI Governance audit log entry — every LLM invocation gets a row in
@@ -636,62 +677,93 @@ class AIProcessNode(BaseNode):
         except ValueError:
             raise  # Re-raise limit exceeded
         except Exception as e:
-            logger.debug(f"LLM limit check skipped: {e}")
+            AI_LIMIT_CHECK_FAILED.inc()
+            logger.warning("AI call limit not checked for tenant %s, call allowed: %s", tenant_id, e)
 
     async def _track_llm_call(
         self, adapter_id: str, ai_task: str, output_data: Dict[str, Any],
         tenant_id: Optional[str],
     ) -> None:
-        """Track an LLM call for usage metering.
+        """Update the usage counters that plan limits read (Business edition only).
 
-        Tracks both aggregate llm_calls and per-provider usage
-        (e.g. llm_ollama, llm_openai). Only when Business edition is available.
-        The step's AI spend is recorded against the tenant's daily budget in every edition.
+        Counts aggregate llm_calls, per-provider calls (e.g. llm_ollama) and per-provider
+        tokens. These live in Redis and are skipped without it; the call's record is its
+        ai_cost_tracking row (_record_ai_usage).
         """
-        await self._record_ai_spend(tenant_id)
         try:
             from core.database import get_session_maker, bind_session_tenant
             from aictrlnet_business.services.usage_metering import UsageMeteringService
-
+        except ImportError:
+            return  # Community edition — no plan-limit counters
+        try:
             usage = output_data.get("usage", {})
             total_tokens = usage.get("total_tokens", 0)
-            model_name = output_data.get("model", "")
 
             async with get_session_maker()() as db:
                 if tenant_id:
                     bind_session_tenant(db, tenant_id)
                 metering = UsageMeteringService(db)
-
-                # 1. Aggregate LLM call count
                 await metering.track_usage(tenant_id, "llm_calls", 1)
-
-                # 2. Per-provider tracking (e.g. llm_ollama, llm_openai)
-                provider_key = f"llm_{adapter_id}"
-                await metering.track_usage(tenant_id, provider_key, 1)
-
-                # 3. Token tracking per provider
+                await metering.track_usage(tenant_id, f"llm_{adapter_id}", 1)
                 if total_tokens:
-                    token_key = f"llm_tokens_{adapter_id}"
-                    await metering.track_usage(tenant_id, token_key, total_tokens)
-
-                # 4. Billable event with full metadata
-                await metering.record_billable_event(
-                    tenant_id,
-                    "llm_call",
-                    {
-                        "adapter_id": adapter_id,
-                        "ai_task": ai_task,
-                        "node_id": self.config.id,
-                        "model": model_name,
-                        "tokens": total_tokens,
-                        "prompt_tokens": usage.get("prompt_tokens"),
-                        "completion_tokens": usage.get("completion_tokens"),
-                    }
-                )
-        except ImportError:
-            pass  # Community edition — no metering
+                    await metering.track_usage(tenant_id, f"llm_tokens_{adapter_id}", total_tokens)
         except Exception as e:
-            logger.debug(f"LLM usage tracking skipped: {e}")
+            logger.warning("AI step usage counters not updated for tenant %s: %s", tenant_id, e)
+
+    async def _record_ai_usage(
+        self,
+        *,
+        adapter_id: str,
+        ai_task: str,
+        output_data: Dict[str, Any],
+        context: Dict[str, Any],
+        tenant_id: Optional[str],
+        cost_usd: float,
+        status: str,
+        error: Optional[str],
+    ) -> None:
+        """Write the call's ai_cost_tracking row: tenant, model, tokens, cost, run and step.
+
+        Written on success and on failure; the AI governance cost views read it. Business
+        edition only (the model lives there). A write that fails is logged at warning and
+        counted, and never fails the step.
+        """
+        try:
+            from core.database import get_session_maker, bind_session_tenant
+            from aictrlnet_business.models import ai_governance_complete as governance
+        except ImportError:
+            return  # Community edition — no cost tracking table
+        try:
+            usage = output_data.get("usage") or {}
+            row = governance.AICostTracking(
+                **({"tenant_id": tenant_id} if tenant_id else {}),
+                model_id=str(output_data.get("model") or adapter_id),
+                user_id=context.get("user_id"),
+                workflow_id=context.get("workflow_definition_id") or context.get("workflow_id"),
+                tokens_used=int(usage.get("total_tokens") or 0),
+                cost=float(cost_usd or 0.0),
+                currency="USD",
+                resource_metadata={
+                    "source": "ai_step",
+                    "status": status,
+                    "error": error,
+                    "ai_task": ai_task,
+                    "adapter_id": adapter_id,
+                    "node_id": self.config.id,
+                    "execution_id": context.get("workflow_instance_id"),
+                    "prompt_tokens": usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                },
+            )
+            async with get_session_maker()() as db:
+                if tenant_id:
+                    bind_session_tenant(db, tenant_id)
+                db.add(row)
+                await db.commit()
+        except Exception as e:
+            AI_USAGE_WRITE_FAILED.inc()
+            logger.warning("AI usage row not written for tenant %s, step %s: %s",
+                           tenant_id, self.config.id, e)
 
     def _meter_adapter_calls(self, adapter: Any, adapter_id: str) -> None:
         """Add each model call's cost (core/ai_budget.call_cost_usd) to this step's spend."""
@@ -705,17 +777,21 @@ class AIProcessNode(BaseNode):
 
         adapter.execute = metered_execute
 
-    async def _record_ai_spend(self, tenant_id: Optional[str]) -> None:
-        """Record this step's AI spend against a tenant with a daily budget, once."""
+    async def _record_ai_spend(self, tenant_id: Optional[str]) -> float:
+        """Record this step's AI spend against a tenant with a daily budget, once.
+
+        Returns the spend taken, for the call's usage row.
+        """
         spend, self._ai_spend_usd = getattr(self, "_ai_spend_usd", 0.0), 0.0
         if not tenant_id or spend <= 0:
-            return
+            return spend
         try:
             budgeted = await ai_budget.daily_budget_usd(tenant_id) is not None
         except ai_budget.CounterUnavailable:
             budgeted = True  # unknown: record it; a failed record blocks only a tenant known to have a budget
         if budgeted:
             await ai_budget.record_spend(tenant_id, spend)
+        return spend
 
     async def _audit_llm_call(
         self,
@@ -775,7 +851,9 @@ class AIProcessNode(BaseNode):
         except ImportError:
             pass  # Community edition — no AI audit logging
         except Exception as e:
-            logger.debug(f"AI audit log write skipped: {e}")
+            AI_USAGE_WRITE_FAILED.inc()
+            logger.warning("AI audit row not written for tenant %s, step %s: %s",
+                           tenant_id, self.config.id, e)
 
     async def _auto_select_adapter(self, ai_task: str) -> str:
         """Auto-select adapter using the system default LLM provider.
