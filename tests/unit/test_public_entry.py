@@ -45,7 +45,7 @@ DECLARATION = {
 def _entry(**settings) -> PublicEntry:
     return PublicEntry(slug="ask", tenant_id="t-public", workflow_id=str(uuid.uuid4()),
                        declaration=dict(DECLARATION),
-                       tenant_settings={"public_entry_slugs": ["ask"], **settings})
+                       tenant_settings=dict(settings))
 
 
 class FakeBackend:
@@ -400,11 +400,67 @@ async def test_guessed_token_shape_is_404_without_a_lookup(client, monkeypatch):
         raise AssertionError("no lookup for a token that cannot be one")
 
     monkeypatch.setattr(public_entry, "_admin_session", no_db)
-    for token in ("short", "x" * 101):
+    real = secrets.token_urlsafe(32)
+    # Only the shape token_urlsafe(32) makes reaches the database: 43 urlsafe characters.
+    for token in ("short", "x" * 101, real[:42], real + "A", real[:42] + "~", real[:42] + "."):
         resp = await client.get(f"/api/v1/public/result/{token}")
         assert resp.status_code == 404 and resp.json() == {"error": "expired_or_unknown"}
         resp = await client.post(f"/api/v1/public/result/{token}/feedback", json={"was_scam": True})
         assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_result_polling_and_feedback_are_limited_per_address(client, monkeypatch):
+    """A cheap per-address limit in front of the token lookups; a polling page that hits it
+    keeps polling (the 429 body carries no status)."""
+    from api.v1.endpoints import public_entry as routes
+
+    async def pending(token):
+        return public_entry.PublicResult(status="pending", result=None)
+
+    async def feedback(token, was_scam, note):
+        return None
+
+    monkeypatch.setattr(public_entry, "get_result", pending)
+    monkeypatch.setattr(public_entry, "record_feedback", feedback)
+    monkeypatch.setattr(routes, "RESULT_LIMIT_PER_MINUTE", 3)
+    monkeypatch.setattr(routes, "FEEDBACK_LIMIT_PER_MINUTE", 2)
+    ip = f"198.51.100.{secrets.randbelow(200) + 1}"
+    token = secrets.token_urlsafe(32)
+    codes = [(await client.get(f"/api/v1/public/result/{token}", headers={"X-Forwarded-For": ip})).status_code
+             for _ in range(4)]
+    assert codes == [200, 200, 200, 429]
+    resp = await client.get(f"/api/v1/public/result/{token}", headers={"X-Forwarded-For": ip})
+    assert resp.status_code == 429 and "status" not in resp.json()
+    codes = [(await client.post(f"/api/v1/public/result/{token}/feedback", json={"was_scam": True},
+                                headers={"X-Forwarded-For": ip})).status_code for _ in range(3)]
+    assert codes == [204, 204, 429]
+
+
+@pytest.mark.parametrize("ip,expected", [
+    ("203.0.113.7", "203.0.113.7"),
+    ("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"),
+    ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+    ("::ffff:203.0.113.7", "203.0.113.7"),
+    ("unknown", "unknown"),
+])
+def test_an_ipv6_sender_is_its_64(ip, expected):
+    assert public_entry.sender_network(ip) == expected
+
+
+@pytest.mark.asyncio
+async def test_two_ipv6_addresses_in_one_64_are_one_sender(backend, client, monkeypatch):
+    seen = []
+    real_submit = public_entry.submit
+
+    async def submit(slug, **kw):
+        seen.append(kw["sender_key"])
+        return await real_submit(slug, **kw)
+
+    monkeypatch.setattr(public_entry, "submit", submit)
+    for ip in ("2001:db8:7:8::1", "2001:db8:7:8:ffff::2"):
+        assert (await _post(client, ip=ip)).status_code == 202
+    assert seen == ["2001:db8:7:8::/64", "2001:db8:7:8::/64"]
 
 
 class _ResultDb:
@@ -698,11 +754,16 @@ async def test_purge_hook_failure_stops_before_marking_purged(monkeypatch):
 
     from services import file_staging
 
+    row = SimpleNamespace(id=uuid.uuid4(), execution_id=uuid.uuid4(), staged_file_id=None, feedback=None)
+
+    async def runs(r):
+        return [r.execution_id]
+
+    monkeypatch.setattr(public_entry, "_submission_runs", runs)
     monkeypatch.setattr(public_entry, "_clear_run_content", cleared)
     monkeypatch.setattr(file_staging, "delete_staged_file", deleted)
     monkeypatch.setattr(public_entry, "_admin_session", lambda: _Recorder())
     monkeypatch.setattr(public_entry, "_purge_hooks", [failing_hook])
-    row = SimpleNamespace(id=uuid.uuid4(), execution_id=uuid.uuid4(), staged_file_id=None, feedback=None)
     with pytest.raises(RuntimeError):
         await public_entry._purge_one(row)
     assert marked == []
@@ -877,7 +938,8 @@ async def live(app_session_maker, monkeypatch):
     monkeypatch.setattr(public_entry, "is_deploy_env", lambda: False)
     monkeypatch.setenv("PUBLIC_ENTRY_SALT", "test-salt")
     decl = {**DECLARATION, "slug": slug, "email_to": f"{slug}@example.test"}
-    settings = {"public_entry_slugs": [slug], "daily_ai_budget_usd": 3.0}
+    monkeypatch.setenv("PUBLIC_ENTRY_SLUGS", f"{slug}={tenant_id}")   # the platform binds the slug
+    settings = {"daily_ai_budget_usd": 3.0}
     async with app_session_maker() as db:
         db.info["is_admin"] = True
         db.add(Tenant(id=tenant_id, name=tenant_id, display_name=tenant_id, settings=settings))
@@ -905,6 +967,7 @@ async def live(app_session_maker, monkeypatch):
         for stmt in (
             "DELETE FROM public_submissions WHERE tenant_id = :t",
             "DELETE FROM node_executions WHERE execution_id IN (SELECT id FROM workflow_executions WHERE tenant_id = :t)",
+            "DELETE FROM workflow_checkpoints WHERE execution_id IN (SELECT id FROM workflow_executions WHERE tenant_id = :t)",
             "DELETE FROM workflow_executions WHERE tenant_id = :t",
             "DELETE FROM workflow_definition_versions WHERE workflow_id IN (SELECT id FROM workflow_definitions WHERE tenant_id = :t)",
             "DELETE FROM workflow_definitions WHERE tenant_id = :t",
@@ -1219,6 +1282,87 @@ async def test_db_opted_in_rows_are_kept_for_the_share_retention_days(live):
 
 
 @pytest.mark.asyncio
+async def test_db_purge_blanks_the_sender_hash_and_prunes_old_sender_counts(live):
+    """Nothing tied to a sender outlives the purge window: the submission's salted sender hash
+    is blanked at purge, and per-sender daily counts older than yesterday are deleted (today's
+    and yesterday's stay; the sender limit reads today's). Aggregate counts stay."""
+    from sqlalchemy import select
+
+    from core.daily_counters import utc_today
+    from models.daily_counter import DailyCounter
+
+    await public_entry.submit(live.slug, channel="web", text="pay $2 now", image=None,
+                              sender_key="203.0.113.7", share_opt_in=False)
+    today = utc_today()
+    old = today - timedelta(days=2)
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        for key, day in ((f"public:{live.slug}:sender:{'a' * 64}", old),
+                         (f"public:{live.slug}:sender:{'b' * 64}", today - timedelta(days=1)),
+                         (f"public:{live.slug}:checks", old)):
+            db.add(DailyCounter(tenant_id=live.tenant_id, counter_key=key, day=day, value=1))
+        await db.commit()
+
+    assert await public_entry.purge_public_content(now=datetime.now(timezone.utc) + timedelta(hours=25)) == 1
+
+    [row] = await _submissions(live)
+    assert row.status == "purged" and row.sender_hash == ""
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        left = {(c.counter_key, c.day) for c in (await db.execute(
+            select(DailyCounter).where(DailyCounter.tenant_id == live.tenant_id))).scalars()}
+    assert (f"public:{live.slug}:sender:{'a' * 64}", old) not in left
+    assert (f"public:{live.slug}:sender:{'b' * 64}", today - timedelta(days=1)) in left
+    assert (f"public:{live.slug}:checks", old) in left
+    assert any(k.startswith(f"public:{live.slug}:sender:") and d == today for k, d in left)
+
+
+@pytest.mark.asyncio
+async def test_db_purge_clears_run_metadata_checkpoints_and_an_unlinked_run(live):
+    """The run's metadata and its checkpoints' descriptions are content too; and a run whose
+    submission was never linked to it (the process died between creating the run and linking
+    it) is found by its trigger's submission id and purged as well."""
+    from sqlalchemy import select, update
+
+    from models.public_submission import PublicSubmission
+    from models.workflow_execution import WorkflowCheckpoint, WorkflowExecution
+
+    await public_entry.submit(live.slug, channel="web", text="secret scam text", image=None,
+                              sender_key="203.0.113.7", share_opt_in=False)
+    [linked] = await _submissions(live)
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        await db.execute(update(WorkflowExecution).where(WorkflowExecution.id == linked.execution_id)
+                         .values(execution_metadata={"note": "secret scam text"}))
+        db.add(WorkflowCheckpoint(execution_id=linked.execution_id, checkpoint_type="auto",
+                                  state_data={"m": "secret"}, description="secret scam text"))
+        await db.commit()
+
+    # A second submission whose run was created but never linked.
+    await public_entry.submit(live.slug, channel="web", text="another secret", image=None,
+                              sender_key="203.0.113.8", share_opt_in=False)
+    unlinked = next(s for s in await _submissions(live) if s.id != linked.id)
+    orphan_run = unlinked.execution_id
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        await db.execute(update(PublicSubmission).where(PublicSubmission.id == unlinked.id)
+                         .values(execution_id=None))
+        await db.commit()
+
+    assert await public_entry.purge_public_content(now=datetime.now(timezone.utc) + timedelta(hours=25)) == 2
+
+    run = await _execution(live, linked.execution_id)
+    assert run.execution_metadata is None and run.input_data is None
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        [cp] = (await db.execute(select(WorkflowCheckpoint).where(
+            WorkflowCheckpoint.execution_id == linked.execution_id))).scalars().all()
+    assert cp.description is None and cp.state_data == {}
+    orphan = await _execution(live, orphan_run)
+    assert orphan.input_data is None and orphan.execution_metadata is None
+
+
+@pytest.mark.asyncio
 async def test_db_an_opted_in_row_inside_the_retention_stays_but_an_unshared_one_purges(live):
     await live.set_settings(public_entry_share_retention_days=90)
     await _two_rows(live, 89)
@@ -1253,6 +1397,88 @@ async def test_db_an_unreadable_entry_lookup_still_purges_shares_past_their_expi
     monkeypatch.setattr(public_entry, "_read_declared_entries", broken)
     await public_entry.purge_public_content()
     assert await _status_by_share(live) == {True: "purged", False: "purged"}
+
+
+@pytest.mark.asyncio
+async def test_db_another_tenant_cannot_claim_or_block_a_platform_slug(live):
+    """Squatting: another tenant declares the same slug and email address on its own active
+    workflow and lists the slug in its own settings. The platform binds the slug to one
+    tenant, so the squatter's workflow is not an entry, and submits still run (not busy)."""
+    from models.community_complete import WorkflowDefinition
+    from models.tenant import Tenant
+
+    squatter = f"test-sq-{uuid.uuid4().hex[:8]}"
+    decl = {**DECLARATION, "slug": live.slug, "email_to": f"{live.slug}@example.test"}
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        db.add(Tenant(id=squatter, name=squatter, display_name=squatter,
+                      settings={"public_entry_slugs": [live.slug], "daily_ai_budget_usd": 3.0}))
+        db.add(WorkflowDefinition(name="squat", definition={"nodes": [], "edges": []}, active=True,
+                                  workflow_metadata={"public_entry": decl}, tenant_id=squatter))
+        await db.commit()
+    public_entry._reset_declared_cache()
+    try:
+        entry = await public_entry.find_entry(live.slug)
+        assert entry.tenant_id == live.tenant_id and entry.workflow_id == str(live.workflow_id)
+        found = await public_entry.find_entry_for_addresses([f"{live.slug}@example.test"])
+        assert found is not None and found.tenant_id == live.tenant_id
+        r = await public_entry.submit(live.slug, channel="web", text="pay $2 now", image=None,
+                                      sender_key="203.0.113.7", share_opt_in=False)
+        assert r.status == "pending"
+    finally:
+        from sqlalchemy import text
+
+        async with live.maker() as db:
+            db.info["is_admin"] = True
+            await db.execute(text("DELETE FROM workflow_definition_versions WHERE workflow_id IN "
+                                  "(SELECT id FROM workflow_definitions WHERE tenant_id = :t)"), {"t": squatter})
+            await db.execute(text("DELETE FROM workflow_definitions WHERE tenant_id = :t"), {"t": squatter})
+            await db.execute(text("DELETE FROM tenants WHERE id = :t"), {"t": squatter})
+            await db.commit()
+        public_entry._reset_declared_cache()
+
+
+@pytest.mark.asyncio
+async def test_db_a_tenant_setting_alone_never_opens_a_slug(live, monkeypatch):
+    """The bound tenant listing the slug in its settings doesn't matter either way: with no
+    platform binding there is no entry, whatever the settings say."""
+    await live.set_settings(public_entry_slugs=[live.slug])
+    monkeypatch.delenv("PUBLIC_ENTRY_SLUGS")
+    public_entry._reset_declared_cache()
+    with pytest.raises(public_entry.UnknownEntry):
+        await public_entry.find_entry(live.slug)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("ask=public-scam-check", {"ask": "public-scam-check"}),
+    (" ask = public-scam-check , help=t2 ", {"ask": "public-scam-check", "help": "t2"}),
+    ("", {}), ("ask", {}), ("=t", {}), ("ask=", {}), ("Bad Slug=t", {}), ("result=t", {}),
+    ("ask=t1,ask=t2", {}),                       # one slug bound twice: neither binding holds
+])
+def test_platform_slug_bindings_parse_strictly(monkeypatch, raw, expected):
+    monkeypatch.setenv("PUBLIC_ENTRY_SLUGS", raw)
+    assert public_entry.platform_slug_bindings() == expected
+
+
+@pytest.mark.asyncio
+async def test_db_a_busy_run_reads_busy_and_does_not_count_against_the_sender(live):
+    """The AI budget ran out after the check was admitted: the submission reads busy (the
+    page shows its busy message), stores no result, and gives the sender's check back."""
+    from core.daily_counters import read
+
+    r = await public_entry.submit(live.slug, channel="web", text="pay $2 now", image=None,
+                                  sender_key="203.0.113.7", share_opt_in=False)
+    [row] = await _submissions(live)
+    key = f"public:{live.slug}:sender:{row.sender_hash}"
+    assert await read(live.tenant_id, key) == 1
+    assert await public_entry.record_busy(live.tenant_id, str(row.id), "budget") is True
+    assert await read(live.tenant_id, key) == 0
+    got = await public_entry.get_result(r.token)
+    assert got.status == "busy" and got.result is None
+    assert await read(live.tenant_id, f"public:{live.slug}:busy:budget") == 1
+    # Only a pending submission turns busy, and only once.
+    assert await public_entry.record_busy(live.tenant_id, str(row.id), "budget") is False
+    assert await read(live.tenant_id, key) == 0
 
 
 @pytest.mark.asyncio
@@ -1455,8 +1681,14 @@ def reply_env(monkeypatch):
         calls["sent"].append((channel_type, recipient_id, text, platform_metadata))
         return channel_outbound.Delivery(state["delivered"], None if state["delivered"] else "smtp_down")
 
+    async def record_busy(tenant_id, submission_id, reason):
+        calls.setdefault("busy", []).append((tenant_id, submission_id, reason))
+        was_pending, state["pending"] = state["pending"], False
+        return was_pending
+
     monkeypatch.setattr(public_entry, "record_result", record_result)
     monkeypatch.setattr(public_entry, "mark_failed", mark_failed)
+    monkeypatch.setattr(public_entry, "record_busy", record_busy)
     monkeypatch.setattr(channel_outbound, "send_text", send_text)
     return calls, state
 
@@ -1477,6 +1709,26 @@ async def test_public_reply_writes_result_and_emails_once(reply_env):
     assert "We can miss things" in text and "safe" not in text.lower()
     again = await node.execute(data, {"tenant_id": "t1"})
     assert again["recorded"] is False and len(calls["sent"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["web", "email"])
+async def test_public_reply_records_busy_when_the_budget_refused_every_vote(reply_env, channel):
+    """Busy, not a verdict: no result is stored, nothing is marked failed, and an email
+    sender gets the busy reply (once) instead of a result."""
+    calls, _ = reply_env
+    node, data = _reply_node(), _reply_input(channel, scam_verdict={"busy": "budget"})
+    out = await node.execute(data, {"tenant_id": "t1"})
+    assert out["recorded"] is False and out["busy"] == "budget"
+    assert calls["busy"] == [("t1", data["submission_id"], "budget")]
+    assert calls["record"] == [] and calls["failed"] == []
+    if channel == "email":
+        [(kind, to, text, meta)] = calls["sent"]
+        assert (kind, to) == ("email", "person@example.test") and text == public_entry.BUSY_REPLY
+    else:
+        assert calls["sent"] == []
+    again = await node.execute(data, {"tenant_id": "t1"})
+    assert again["busy"] == "budget" and len(calls["sent"]) == (1 if channel == "email" else 0)
 
 
 @pytest.mark.asyncio

@@ -46,6 +46,8 @@ class PublicReplyNode(BaseNode):
             raise ValueError("publicReply needs a tenant and a submission_id in the run input")
         result_key = self.config.parameters.get("result_key")
         verdict = input_data.get(result_key) if isinstance(result_key, str) else None
+        if isinstance(verdict, dict) and isinstance(verdict.get("busy"), str) and verdict["busy"]:
+            return await self._reply_busy(tenant_id, submission_id, verdict["busy"], input_data, send_text)
         valid = isinstance(verdict, dict) and isinstance(verdict.get("verdict"), str) and verdict["verdict"].strip() \
             and isinstance(verdict.get("headline"), str) and verdict["headline"].strip()
         recorded = None
@@ -85,4 +87,23 @@ class PublicReplyNode(BaseNode):
             if not delivery.delivered:
                 logger.warning("publicReply: email for submission %s not delivered: %s", submission_id, delivery.reason)
                 out["delivery_reason"] = delivery.reason
+        return out
+
+    async def _reply_busy(self, tenant_id: str, submission_id: str, reason: str,
+                          input_data: Dict[str, Any], send_text: Any) -> Dict[str, Any]:
+        """The run could not check the message (the AI budget ran out after it was admitted):
+        the submission reads busy and the sender's check is given back; an email sender gets
+        the busy reply once (a retry finds the submission no longer pending)."""
+        from services import public_entry
+
+        recorded = await public_entry.record_busy(tenant_id, submission_id, reason)
+        out: Dict[str, Any] = {"recorded": False, "busy": reason, "channel": input_data.get("channel"),
+                               "delivered": False}
+        reply_to = input_data.get("reply_to")
+        if recorded and input_data.get("channel") == "email" and isinstance(reply_to, str) and reply_to:
+            try:
+                delivery = await send_text("email", reply_to, public_entry.BUSY_REPLY, {"subject": EMAIL_SUBJECT})
+                out["delivered"] = bool(delivery.delivered)
+            except Exception as e:
+                logger.error("publicReply: busy email for submission %s raised: %s", submission_id, e, exc_info=True)
         return out

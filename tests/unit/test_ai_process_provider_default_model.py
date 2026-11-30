@@ -182,5 +182,8 @@ async def test_execute_records_the_adapter_the_step_resolved(monkeypatch):
     finally:
         if previous is not None:
             adapter_registry.register_adapter_class("claude", previous, AdapterCategory.AI)
+        else:
+            # Left registered, this fake would be the adapter a later test's step is sent to.
+            adapter_registry._adapter_classes.pop("claude", None)
 
     assert recorded and recorded[0].parameters["model"] == "claude-opus-5-5"

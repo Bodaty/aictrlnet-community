@@ -6,10 +6,12 @@ A workflow declares a public front door in its metadata (``public_entry``):
      "per_sender_daily": 10, "global_daily_checks": 1500,
      "max_text_chars": 8000, "max_image_bytes": 5242880, "captcha": "turnstile"}
 
-and the owning tenant opts in by listing the slug in
-``Tenant.settings["public_entry_slugs"]``, so no tenant can claim a slug or an
-address by declaring it on a workflow of its own. Exactly one active, opted-in
-workflow may declare a slug or an address; more than one refuses intake.
+and the platform binds the slug to the one tenant that may serve it, in the
+``PUBLIC_ENTRY_SLUGS`` environment variable (``ask=public-scam-check``). A tenant's
+own settings neither grant a slug nor block one: another tenant declaring the same
+slug or address on a workflow of its own is not an entry. Exactly one active
+workflow of the bound tenant may declare a slug or an address; more than one
+refuses intake.
 
 Each accepted submission starts one run of that workflow. Every limit fails
 closed and counts in Postgres (``core.daily_counters``), never Redis: the
@@ -28,6 +30,7 @@ The verdict stays.
 """
 
 import hashlib
+import ipaddress
 import logging
 import os
 import re
@@ -36,12 +39,12 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.utils import getaddresses
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
-from sqlalchemy import and_, not_, null, or_, select, update
+from sqlalchemy import and_, delete, not_, null, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from core import ai_budget, daily_counters
@@ -55,7 +58,7 @@ CONTENT_TTL = timedelta(hours=23)
 DEFAULT_MAX_TEXT_CHARS = 8000
 DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
-TENANT_SLUGS_SETTING = "public_entry_slugs"
+PLATFORM_SLUGS_ENV = "PUBLIC_ENTRY_SLUGS"
 TENANT_DAILY_CHECKS_SETTING = "public_entry_daily_checks"
 TENANT_SERVICE_USER_SETTING = "public_entry_service_user_id"
 TENANT_SHARE_RETENTION_SETTING = "public_entry_share_retention_days"
@@ -65,7 +68,8 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
 _RESERVED_SLUGS = {"result"}
 _EMAIL_RE = re.compile(r"^[^@\s,;<>\"()\[\]\\]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 _DKIM_RESULT_RE = re.compile(r"@?([A-Za-z0-9][A-Za-z0-9.-]*)\s*:\s*([A-Za-z]+)")
-_MIN_TOKEN_CHARS, _MAX_TOKEN_CHARS = 20, 100
+# secrets.token_urlsafe(32): 43 urlsafe base64 characters. Nothing else reaches the database.
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _MAX_REASONS, _MAX_REASON_CHARS = 5, 300
 _PURGE_BATCH = 200
 _MAX_HEADLINE_CHARS = 200
@@ -247,6 +251,28 @@ async def _admin_session() -> AsyncIterator[Any]:
         yield db
 
 
+def platform_slug_bindings() -> Dict[str, str]:
+    """slug -> the tenant the platform lets serve it, from ``PUBLIC_ENTRY_SLUGS``
+    (``slug=tenant[,slug=tenant...]``). A malformed or reserved part is ignored, and a slug
+    bound twice is bound to neither, each logged."""
+    bindings: Dict[str, str] = {}
+    twice = set()
+    for part in os.getenv(PLATFORM_SLUGS_ENV, "").split(","):
+        if not part.strip():
+            continue
+        slug, sep, tenant = (x.strip() for x in part.partition("="))
+        if not sep or not tenant or not _SLUG_RE.match(slug) or slug in _RESERVED_SLUGS:
+            logger.error("%s: ignoring %r (want slug=tenant)", PLATFORM_SLUGS_ENV, part.strip())
+            continue
+        if slug in bindings:
+            twice.add(slug)
+        bindings[slug] = tenant
+    for slug in twice:
+        logger.error("%s binds %r more than once; it serves no tenant", PLATFORM_SLUGS_ENV, slug)
+        del bindings[slug]
+    return bindings
+
+
 def _declaration(workflow_metadata: Any, definition: Any) -> Optional[Dict[str, Any]]:
     sources = [workflow_metadata]
     if isinstance(definition, dict):
@@ -266,7 +292,7 @@ def _reset_declared_cache() -> None:
 
 
 async def _declared_entries() -> List[PublicEntry]:
-    """Every active workflow that declares a public entry and whose tenant has opted in.
+    """Every active workflow that declares a public entry whose slug the platform binds to its tenant.
 
     Cached in this process for 60 s: anonymous submissions and inbound mail look
     entries up before any captcha, so they must not each scan workflow_definitions.
@@ -301,17 +327,19 @@ async def _read_declared_entries() -> List[PublicEntry]:
             )).all():
                 settings_by_tenant[tenant_id] = settings if isinstance(settings, dict) else {}
 
+    bindings = platform_slug_bindings()
     entries = []
     for row in rows:
         decl = _declaration(row.workflow_metadata, row.definition)
         slug = decl.get("slug") if decl else None
         if not isinstance(slug, str) or not _SLUG_RE.match(slug) or slug in _RESERVED_SLUGS:
             continue
-        settings = settings_by_tenant.get(row.tenant_id, {})
-        opted_in = settings.get(TENANT_SLUGS_SETTING)
-        if not isinstance(opted_in, list) or slug not in opted_in:
-            logger.warning("Workflow %s declares public entry %r but its tenant has not opted in", row.id, slug)
+        if bindings.get(slug) != row.tenant_id:
+            logger.warning("Workflow %s (tenant %s) declares public entry %r, which the platform "
+                           "does not bind to that tenant (%s); not an entry",
+                           row.id, row.tenant_id, slug, PLATFORM_SLUGS_ENV)
             continue
+        settings = settings_by_tenant.get(row.tenant_id, {})
         entries.append(PublicEntry(slug=slug, tenant_id=row.tenant_id, workflow_id=str(row.id),
                                    declaration=decl, tenant_settings=settings))
     return entries
@@ -656,6 +684,27 @@ async def recent_results_for_key(tenant_id: str, key: str, *, since: datetime,
     return [r for r in rows if isinstance(r, dict)]
 
 
+async def record_busy(tenant_id: str, submission_id: str, reason: str) -> bool:
+    """A pending submission whose run could not finish its check for a busy reason (the AI
+    budget ran out after it was admitted) reads busy, stores no result, and gives the
+    sender's daily check back. False when it was not pending (done, failed, busy, purged)."""
+    async with daily_counters.tenant_session(tenant_id) as db:
+        row = (await db.execute(
+            update(PublicSubmission)
+            .where(PublicSubmission.id == uuid.UUID(str(submission_id)), PublicSubmission.status == "pending")
+            .values(status="busy")
+            .returning(PublicSubmission.entry_slug, PublicSubmission.sender_hash))).first()
+        await db.commit()
+    if row is None:
+        return False
+    try:
+        await daily_counters.bump(tenant_id, f"public:{row.entry_slug}:sender:{row.sender_hash}", Decimal(-1))
+    except Exception as e:
+        logger.warning("Public submission %s busy, but its sender's check was not given back: %s", submission_id, e)
+    await _count(tenant_id, f"public:{row.entry_slug}:busy:{reason}")
+    return True
+
+
 async def mark_failed(tenant_id: str, submission_id: str) -> bool:
     async with daily_counters.tenant_session(tenant_id) as db:
         res = await db.execute(
@@ -667,7 +716,22 @@ async def mark_failed(tenant_id: str, submission_id: str) -> bool:
 
 
 def _token_shape_ok(token: Any) -> bool:
-    return isinstance(token, str) and _MIN_TOKEN_CHARS <= len(token) <= _MAX_TOKEN_CHARS
+    return isinstance(token, str) and bool(_TOKEN_RE.match(token))
+
+
+def sender_network(ip: str) -> str:
+    """The sender a client address counts as: an IPv4 address itself, an IPv6 address its
+    /64 (one subscriber holds a whole /64, so a single address would be 2^64 senders), an
+    IPv4-mapped IPv6 address its IPv4 address. Anything unparseable is returned as given."""
+    try:
+        addr = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return ip
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
 
 
 async def get_result(token: str) -> PublicResult:
@@ -830,8 +894,8 @@ def _ensure_edition_hooks() -> bool:
 
 async def _clear_run_content(execution_id: uuid.UUID) -> List[str]:
     """Null the run's, its steps' and its checkpoints' content (inputs, outputs, errors,
-    run context, step context, checkpoint state and variables); returns staged file
-    ids the run's input names."""
+    run context and metadata, step context, checkpoint state, variables and description);
+    returns staged file ids the run's input names."""
     from models.community_complete import WorkflowInstance, WorkflowStep
     from models.workflow_execution import NodeExecution, WorkflowCheckpoint, WorkflowExecution
 
@@ -845,11 +909,12 @@ async def _clear_run_content(execution_id: uuid.UUID) -> List[str]:
             if isinstance(image, dict) and image.get("file_id"):
                 file_ids.append(str(image["file_id"]))
         await db.execute(update(WorkflowExecution).where(WorkflowExecution.id == execution_id)
-                         .values(input_data=null(), output_data=null(), error_details=null(), context={}))
+                         .values(input_data=null(), output_data=null(), error_details=null(), context={},
+                                 execution_metadata=null()))
         await db.execute(update(NodeExecution).where(NodeExecution.execution_id == execution_id)
                          .values(inputs=null(), outputs=null(), error_details=null(), execution_context=null()))
         await db.execute(update(WorkflowCheckpoint).where(WorkflowCheckpoint.execution_id == execution_id)
-                         .values(state_data={}, workflow_variables={}))
+                         .values(state_data={}, workflow_variables={}, description=None))
         if row is not None and row.instance_id:
             await db.execute(update(WorkflowInstance).where(WorkflowInstance.id == row.instance_id)
                              .values(input_data=null(), output_data=null()))
@@ -859,25 +924,60 @@ async def _clear_run_content(execution_id: uuid.UUID) -> List[str]:
     return file_ids
 
 
+async def _submission_runs(row: Any) -> List[uuid.UUID]:
+    """The submission's run, plus any run started for it that it was never linked to (the
+    process died between creating the run and recording its id on the submission)."""
+    from models.workflow_execution import WorkflowExecution
+
+    async with _admin_session() as db:
+        found = (await db.execute(
+            select(WorkflowExecution.id)
+            .where(WorkflowExecution.triggered_by == "public_entry",
+                   WorkflowExecution.trigger_metadata["submission_id"].astext == str(row.id))
+        )).scalars().all()
+    runs = [row.execution_id] if row.execution_id else []
+    return runs + [r for r in found if r not in runs]
+
+
 async def _purge_one(row: Any) -> None:
     from services.file_staging import delete_staged_file
 
+    runs = await _submission_runs(row)
     file_ids = {str(row.staged_file_id)} if row.staged_file_id else set()
-    if row.execution_id:
-        file_ids.update(await _clear_run_content(row.execution_id))
+    for execution_id in runs:
+        file_ids.update(await _clear_run_content(execution_id))
     for file_id in sorted(file_ids):
         await delete_staged_file(file_id)
-    if row.execution_id:
+    for execution_id in runs:
         for hook in list(_purge_hooks):
-            await hook(str(row.execution_id))
+            await hook(str(execution_id))
     kept = {"was_scam": row.feedback.get("was_scam")} if isinstance(row.feedback, dict) else None
     async with _admin_session() as db:
+        # The salted sender hash goes too: nothing on the row ties it to a sender after purge.
         await db.execute(
             update(PublicSubmission)
             .where(PublicSubmission.id == row.id, PublicSubmission.status != "purged")
             .values(status="purged", feedback=kept if kept is not None else null(), staged_file_id=None,
-                    content_key=None))
+                    content_key=None, sender_hash=""))
         await db.commit()
+
+
+SENDER_COUNTS_KEPT_DAYS = 2
+
+
+async def _prune_sender_counts(today: date) -> int:
+    """Delete per-sender daily counts (``public:<slug>:sender:<hash>``) older than yesterday:
+    the sender limit reads only today's, so a salted sender hash is kept at most two UTC days.
+    Aggregate counts are not per sender and stay."""
+    from models.daily_counter import DailyCounter
+
+    async with _admin_session() as db:
+        res = await db.execute(
+            delete(DailyCounter)
+            .where(DailyCounter.counter_key.like("public:%:sender:%"),
+                   DailyCounter.day <= today - timedelta(days=SENDER_COUNTS_KEPT_DAYS)))
+        await db.commit()
+    return res.rowcount or 0
 
 
 async def _share_retention() -> Dict[tuple, int]:
@@ -939,6 +1039,13 @@ async def purge_public_content(now: Optional[datetime] = None) -> int:
             purged += 1
     if purged or failed:
         logger.info("[public-entry] purged %d submissions' content; %d left for retry", purged, len(failed))
+    try:
+        pruned = await _prune_sender_counts(daily_counters.utc_today())
+        if pruned:
+            logger.info("[public-entry] deleted %d per-sender daily counts past %d days",
+                        pruned, SENDER_COUNTS_KEPT_DAYS)
+    except Exception:
+        logger.exception("[public-entry] per-sender daily counts not pruned; the next purge retries")
     return purged
 
 

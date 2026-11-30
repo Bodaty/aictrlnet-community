@@ -11,6 +11,10 @@ answer in the plain shapes the page shows:
 - ``GET /public/result/{token}`` -> ``{status, result?}``; 404
   ``{"error": "expired_or_unknown"}`` for an unknown or purged token.
 - ``POST /public/result/{token}/feedback`` -> 204; 404 as above.
+
+The result and feedback routes are limited per client address (an IPv6 address counts
+as its /64): 429 ``{"error": "rate_limited"}`` past the limit. A polling page keeps
+polling through one, since the body carries no status.
 """
 
 import logging
@@ -21,7 +25,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from core.captcha import verify_turnstile
-from core.rate_limit import client_ip
+from core.rate_limit import check_rate_limit, client_ip
 from schemas.public_submission import (
     PublicFeedbackRequest,
     PublicResultResponse,
@@ -41,6 +45,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/public", tags=["public-entry"])
 
 _EXPIRED = {"error": "expired_or_unknown"}
+_RATE_LIMITED = {"error": "rate_limited"}
+# The page polls every 2 s (30 a minute per tab): room for several people behind one address.
+RESULT_LIMIT_PER_MINUTE = 240
+FEEDBACK_LIMIT_PER_MINUTE = 20
+
+
+async def _over_limit(bucket: str, request: Request, limit: int) -> bool:
+    return not await check_rate_limit(bucket, public_entry.sender_network(client_ip(request)), limit, 60)
+
+
+def _rate_limited() -> JSONResponse:
+    return JSONResponse(status_code=429, content=_RATE_LIMITED, headers={"Retry-After": "60"})
 _UNKNOWN_ENTRY = {"error": "unknown_entry"}
 
 
@@ -108,7 +124,7 @@ async def submit_public(slug: str, request: Request):
 
     try:
         result = await public_entry.submit(
-            slug, channel="web", text=text, image=uploaded, sender_key=ip,
+            slug, channel="web", text=text, image=uploaded, sender_key=public_entry.sender_network(ip),
             share_opt_in=share_opt_in, entry=entry, src=src,
         )
     except UnknownEntry:
@@ -124,7 +140,9 @@ async def submit_public(slug: str, request: Request):
 
 
 @router.get("/result/{token}", response_model=PublicResultResponse)
-async def get_public_result(token: str):
+async def get_public_result(token: str, request: Request):
+    if await _over_limit("public_result", request, RESULT_LIMIT_PER_MINUTE):
+        return _rate_limited()
     try:
         result = await public_entry.get_result(token)
     except UnknownToken:
@@ -136,7 +154,9 @@ async def get_public_result(token: str):
 
 
 @router.post("/result/{token}/feedback", status_code=204)
-async def post_public_feedback(token: str, feedback: PublicFeedbackRequest):
+async def post_public_feedback(token: str, feedback: PublicFeedbackRequest, request: Request):
+    if await _over_limit("public_feedback", request, FEEDBACK_LIMIT_PER_MINUTE):
+        return _rate_limited()
     try:
         await public_entry.record_feedback(token, feedback.was_scam, feedback.note)
     except UnknownToken:
