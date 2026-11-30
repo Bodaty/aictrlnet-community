@@ -112,7 +112,9 @@ async def get_adapter_credentials_for_tenant(
     default-tenant caller resolves only rows ``user_id`` saved itself (the
     running user, or the workflow owner for unattended runs), with no shared
     fallback. Self-hosted installs, where the default tenant is the one
-    organisation, keep the shared row.
+    organisation, keep the shared row. A hosted caller in a tenant of its own falls
+    back only to a NULL-tenant row a platform administrator saved: every other NULL
+    or "default-tenant" row there is a customer's own key.
     """
     if (not tenant_id or tenant_id == _DEFAULT_TENANT) and _shared_tenant_is_many_customers():
         if not user_id or user_id == "system":
@@ -161,11 +163,17 @@ async def get_adapter_credentials_for_tenant(
             # single-tenant deployments before tenant normalization carry the
             # literal "default-tenant" — treat those as shared too so
             # existing saved keys keep working without a data migration.
-            creds = await _load(
-                session,
-                (UserAdapterConfig.tenant_id.is_(None))
-                | (UserAdapterConfig.tenant_id == _DEFAULT_TENANT),
-            )
+            shared = (UserAdapterConfig.tenant_id.is_(None)) | (UserAdapterConfig.tenant_id == _DEFAULT_TENANT)
+            if _shared_tenant_is_many_customers():
+                # On the hosted service a NULL or "default-tenant" row is a customer's own
+                # key: the adapter-config service stores every default-tenant user's row
+                # with a NULL tenant. Only a row a platform administrator saved is the
+                # platform's shared key.
+                from models.user import User
+
+                shared = (UserAdapterConfig.tenant_id.is_(None)) & UserAdapterConfig.user_id.in_(
+                    select(User.id).where(User.is_superuser.is_(True)))
+            creds = await _load(session, shared)
             if creds:
                 logger.info(
                     f"Loaded shared (free-tier) credentials for adapter '{adapter_type}'"
@@ -178,6 +186,32 @@ async def get_adapter_credentials_for_tenant(
         )
 
     return None
+
+
+async def tenant_has_own_adapter_credentials(adapter_type: str, tenant_id: Optional[str]) -> bool:
+    """True when the tenant itself saved an enabled credential for this adapter type: its
+    key, its billing. A shared row, or the default tenant on a hosted service where that
+    tenant holds many customers, is not the tenant's own."""
+    if not tenant_id or tenant_id == _DEFAULT_TENANT:
+        return False
+    try:
+        from sqlalchemy import select
+
+        from core.database import get_session_maker
+        from models.adapter_config import UserAdapterConfig
+
+        async with get_session_maker()() as session:
+            row = (await session.execute(
+                select(UserAdapterConfig.id).where(
+                    UserAdapterConfig.adapter_type == adapter_type,
+                    UserAdapterConfig.enabled == True,  # noqa: E712
+                    UserAdapterConfig.tenant_id == tenant_id,
+                ).limit(1)
+            )).first()
+        return row is not None
+    except Exception as exc:
+        logger.warning(f"Could not check tenant '{tenant_id}' credentials for '{adapter_type}': {exc}")
+        return False
 
 
 async def get_adapter_credentials_for_user(

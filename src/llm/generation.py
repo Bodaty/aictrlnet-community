@@ -234,6 +234,18 @@ class LLMGenerationEngine:
         return response
     
     async def _select_model(self, request: LLMRequest) -> Tuple[str, ModelTier]:
+        """The model for the request (see _choose_model), limited on hosted to what the
+        platform's own credentials may run (llm.tier_resolver.platform_allowed_model)."""
+        from llm.tier_resolver import platform_allowed_model
+
+        model, tier = await self._choose_model(request)
+        allowed = platform_allowed_model(model)
+        if allowed != model:
+            request.resolution_source = "system_default"
+            return allowed, classify_model_tier(allowed)
+        return model, tier
+
+    async def _choose_model(self, request: LLMRequest) -> Tuple[str, ModelTier]:
         """
         Select the best model for the request, delegating precedence to the
         canonical llm.tier_resolver.resolve_model().

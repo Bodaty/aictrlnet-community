@@ -539,6 +539,23 @@ class AIProcessNode(BaseNode):
 
         if adapter_id in LOCAL_PROVIDERS:
             return adapter_id
+        from core.config import get_deployment_type
+        if get_deployment_type() == "cloud" and adapter_id != "llm-service":
+            # On hosted a cloud adapter runs on the platform's credentials unless the tenant
+            # saved its own key for it, and an organisation's trial flag is self-service, so
+            # it decides nothing here. Without the tenant's own key the step goes to the
+            # system adapter, whose calls run only what the platform pays for
+            # (llm.tier_resolver.platform_allowed_model).
+            from nodes.template_utils import tenant_has_own_adapter_credentials
+            if await tenant_has_own_adapter_credentials(adapter_id, tenant_id):
+                return adapter_id
+            system_adapter = await self._auto_select_adapter("generate")
+            if adapter_id != system_adapter:
+                logger.info(
+                    f"Hosted: overriding node adapter '{adapter_id}' with system default "
+                    f"'{system_adapter}' (no credentials of the tenant's own)"
+                )
+            return system_adapter
         try:
             from core.database import get_session_maker, bind_session_tenant
             from llm.org_llm_settings import get_org_llm_settings

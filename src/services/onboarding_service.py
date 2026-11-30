@@ -507,14 +507,11 @@ class OnboardingService:
                 from llm.org_llm_settings import OrgLLMSettings
                 settings = OrgLLMSettings()
 
-            if value == "bring_own":
-                # User wants to bring their own key — frontend will show
-                # API key entry UI. Mark trial_mode false so the fallback
-                # chain respects org-level provider settings once configured.
-                settings.trial_mode = False
-            else:
-                # platform_default — stay on trial (Bodaty pays)
-                settings.trial_mode = True
+            # Either answer stays on trial (Bodaty pays for the system default). For
+            # "bring_own" the frontend shows the key entry; saving a key is what ends the
+            # trial (PUT /org/llm-settings with api_key_refs), not this answer, which any
+            # user could give without a key.
+            settings.trial_mode = True
 
             await save_org_llm_settings(tenant_id, settings, self.db)
             logger.info(f"Onboarding LLM preference set: {value} for tenant {tenant_id}")

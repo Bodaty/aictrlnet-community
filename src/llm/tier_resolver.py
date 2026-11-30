@@ -45,6 +45,45 @@ def get_environment_default_provider() -> str:
     return provider_for_model_name(get_environment_default_model())
 
 
+# Providers whose calls cost the platform nothing per call: models served by a local or
+# platform-run server, and the scripted test model.
+PLATFORM_FREE_PROVIDERS = frozenset({"ollama", "vllm", "llamacpp", "scripted"})
+
+
+def _base_model_name(model: str) -> str:
+    name = (model or "").strip().lower()
+    return name[: -len("-vertex")] if name.endswith("-vertex") else name
+
+
+def platform_allowed_model(model: Optional[str]) -> Optional[str]:
+    """The model a call may run on the platform's own credentials.
+
+    On hosted (deployment type "cloud") every call to a paid provider (Vertex through the
+    service account, or any provider through an environment key) is billed to the
+    platform, and an organisation's own keys are not used for calls. So there the
+    platform's credentials serve only the system default model: any other model of a paid
+    provider is replaced with it. The provider decides, not a catalogue of names, so a
+    model name nobody listed can't slip through. Local and platform-run providers keep
+    the model they were given, and self-hosted deployments, which pay for their own keys,
+    are unchanged.
+    """
+    from core.config import get_deployment_type
+    from llm.model_selection import get_provider_from_model
+
+    if not model or get_deployment_type() != "cloud":
+        return model
+    if get_provider_from_model(model).value in PLATFORM_FREE_PROVIDERS:
+        return model
+    default = get_environment_default_model()
+    if _base_model_name(model) == _base_model_name(default):
+        return model
+    logger.warning(
+        f"Model {model!r} would be billed to the platform's credentials on hosted; "
+        f"running the system default {default!r} instead"
+    )
+    return default
+
+
 def provider_for_model_name(model: str) -> str:
     """Provider a model name routes to, by the same heuristics the auto-select
     path uses. Pure, so the PHI boot guard can apply it to a Settings value."""
