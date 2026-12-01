@@ -25,5 +25,10 @@ RUN chmod +x /app/startup.sh
 
 EXPOSE 8000
 
+# The commit this image was built from (Makefile exports SOURCE_COMMIT). The gate
+# compares it with the tree: scripts/edition_image_source.py check.
+ARG SOURCE_COMMIT=unknown
+LABEL org.aictrlnet.source-commit=$SOURCE_COMMIT
+
 # Use startup script instead of direct uvicorn command
 CMD ["/app/startup.sh"]
