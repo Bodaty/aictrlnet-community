@@ -191,6 +191,8 @@ class LLMGenerationEngine:
             # an ERROR record behind a 200 response. On an organisation's key the
             # error is OrgKeyCallFailed, which carries no provider text.
             logger.warning(f"Generation failed with {provider.value}: {e}")
+            from llm.org_keys import OrgKeyCallFailed
+            org_key_failed = isinstance(e, OrgKeyCallFailed)
             # On Cloud Run, Ollama is NOT available (no localhost:11434)
             # Only fallback to Ollama if we're NOT on GCP and NOT already using Ollama/vLLM
             if provider not in (ModelProvider.OLLAMA, ModelProvider.VLLM) and not self._is_cloud_environment():
@@ -210,8 +212,15 @@ class LLMGenerationEngine:
                     response.metadata.update({
                         "requested_model": model,
                         "fallback_model": fallback_model,
-                        "fallback_reason": f"{type(e).__name__}: {str(e)[:200]}",
+                        "fallback_used": True,
+                        "fallback_reason": ("org_key_failed" if org_key_failed
+                                            else f"{type(e).__name__}: {str(e)[:200]}"),
                     })
+                    if org_key_failed:
+                        # Self-hosted only (hosted has no local model): the organisation's own key
+                        # failed and a local model answered. No platform cloud key is ever tried.
+                        logger.warning("The organisation's own %s key failed; local model %s answered "
+                                       "instead (marked as a fallback)", e.provider, fallback_model)
                 else:
                     logger.error(f"No local models available — cannot fall back from {provider.value} failure")
                     raise e
@@ -226,7 +235,8 @@ class LLMGenerationEngine:
             response.model_used = model
             response.provider = provider
             response.tier = tier
-        response.metadata["paid_by"] = "org" if org_key and not fallback_used else "platform"
+        # A fallback is always a local model (Ollama or vLLM), never a platform cloud key.
+        response.metadata["paid_by"] = "local" if fallback_used else ("org" if org_key else "platform")
         response.response_time = (datetime.utcnow() - start_time).total_seconds()
         response.cost = self._calculate_cost(response.model_used, response.tokens_used)
 
