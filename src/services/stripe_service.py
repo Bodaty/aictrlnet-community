@@ -351,7 +351,9 @@ class StripeService:
             logger.error(f"Stripe error creating checkout session: {e}")
             raise
 
-    async def handle_webhook(self, event_type: str, event_data: Dict[str, Any]) -> None:
+    async def handle_webhook(
+        self, event_type: str, event_data: Dict[str, Any], event_id: Optional[str] = None
+    ) -> None:
         """Handle Stripe webhook events.
 
         Supported events:
@@ -380,9 +382,17 @@ class StripeService:
             tenant_id = await self._event_tenant(event_type, event_data)
             if tenant_id is _REFUSED:
                 return
-            if tenant_id:
-                from core.tenant_binding import bind_request_tenant
-                await bind_request_tenant(self.db, tenant_id)
+            if not tenant_id:
+                # No subscription row, buyer or stamped tenant: not a platform checkout's
+                # event (the Institute flow shares this webhook). Answer 200 so Stripe
+                # doesn't retry, and touch nothing: the request is in the default tenant.
+                logger.warning(
+                    "Stripe %s %s (object %s): no tenant can be traced; no action",
+                    event_type, event_id, (event_data or {}).get("id"),
+                )
+                return
+            from core.tenant_binding import bind_request_tenant
+            await bind_request_tenant(self.db, tenant_id)
             await handler(event_data)
             await self._stamp_last_event(event_type, event_data)
         else:

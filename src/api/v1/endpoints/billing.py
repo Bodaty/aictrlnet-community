@@ -342,7 +342,7 @@ async def stripe_webhook(
     stripe_service = StripeService(db)
 
     try:
-        await stripe_service.handle_webhook(event_type, event_data)
+        await stripe_service.handle_webhook(event_type, event_data, event_id=event.get("id"))
     except Exception as e:
         logger.error(f"Webhook handler error for {event_type}: {e}")
         # Return 200 anyway to prevent Stripe retries for handler errors

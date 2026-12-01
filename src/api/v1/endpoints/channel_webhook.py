@@ -235,14 +235,24 @@ async def channel_webhook(
 
     # --- Run a v5 turn as the linked user, in the linked user's tenant ---
     user_id = str(link.user_id)
+    tenant_id = await _user_tenant(user_id)
+    if not tenant_id:
+        # The linked account is gone (or has no tenant). The request started in the
+        # default tenant, and a turn run there would read and write another tenant's rows.
+        logger.warning("Channel turn refused (%s): the linked user has no tenant", channel_type)
+        relink = (
+            "The AICtrlNet account linked to this channel can't be found.\n\n"
+            f'Log in to AICtrlNet, request a new linking code for "{channel_type}" '
+            "in Settings > Channels, and send it here as: link <6-digit-code>"
+        )
+        await _send_reply_via_channel(channel_type, message, relink)
+        return _format_channel_response(channel_type, {"text": relink}, message)
     try:
-        tenant_id = await _user_tenant(user_id)
-        if tenant_id:
-            # The webhook is unauthenticated, so the request started in the default
-            # tenant; everything the turn does (tools, jobs) must run in the user's.
-            await db.rollback()
-            set_current_tenant_id(tenant_id)
-            bind_session_tenant(db, tenant_id)
+        # The webhook is unauthenticated, so the request started in the default
+        # tenant; everything the turn does (tools, jobs) must run in the user's.
+        await db.rollback()
+        set_current_tenant_id(tenant_id)
+        bind_session_tenant(db, tenant_id)
         service = get_conversation_service_class()(db)
         session = await service.find_or_create_channel_session(
             channel_type=message.channel_type,

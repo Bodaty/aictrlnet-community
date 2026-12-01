@@ -109,7 +109,8 @@ async def test_billing_test_key_processes_test_mode_event(monkeypatch):
             request=_request(), stripe_signature="t=1,v1=ok", db=MagicMock()
         )
     assert result == {"received": True}
-    service_cls.return_value.handle_webhook.assert_awaited_once_with("invoice.paid", {})
+    service_cls.return_value.handle_webhook.assert_awaited_once_with(
+        "invoice.paid", {}, event_id="evt_test_2")
 
 
 # --- /license/webhook/stripe ---

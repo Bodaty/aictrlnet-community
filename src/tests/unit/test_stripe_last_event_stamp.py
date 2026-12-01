@@ -17,8 +17,9 @@ def _service(db):
     with patch.object(stripe_module, "get_settings", return_value=SimpleNamespace(STRIPE_SECRET_KEY="sk_test_x")):
         svc = StripeService(db)
     # Which tenant an event belongs to reads the database; integration tests
-    # cover it (test_stripe_tenant.py). Here the event is the default tenant's.
-    svc._event_tenant = AsyncMock(return_value=None)
+    # cover it (test_stripe_tenant.py). Here the event is the default tenant's
+    # (an event no tenant traces to is answered with no action).
+    svc._event_tenant = AsyncMock(return_value="default-tenant")
     return svc
 
 
