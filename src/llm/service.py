@@ -3,6 +3,7 @@
 import logging
 import hashlib
 import httpx
+from collections import OrderedDict
 from typing import List, Dict, Any, Optional, Tuple, AsyncIterator
 from datetime import datetime
 
@@ -50,15 +51,23 @@ class _AdapterProvider:
     after startup completes).
     """
     _instances: Dict[str, Any] = {}
+    # Adapters built with an organisation's own key (G109), keyed by (provider, sha256 of the key)
+    # so two organisations never share a client. Eviction only drops the cache's reference: a call
+    # already holding the adapter finishes on it, and it is released when nothing holds it.
+    _org_instances: "OrderedDict[Tuple[str, str], Any]" = OrderedDict()
+    ORG_CACHE_SIZE = 64
 
     @classmethod
-    async def get(cls, provider: 'ModelProvider') -> 'Optional[Any]':
+    async def get(cls, provider: 'ModelProvider', api_key: Optional[str] = None) -> 'Optional[Any]':
         """Get or create a tool-calling adapter for the given provider.
 
-        Returns the adapter if it implements ToolCallingMixin, else None.
+        With ``api_key`` (an organisation's own key) the adapter is built with that key and never
+        falls back to the platform's. Returns the adapter if it implements ToolCallingMixin, else None.
         """
         from adapters.tool_calling import ToolCallingMixin
 
+        if api_key:
+            return await cls._get_org(provider, api_key)
         key = provider.value
         if key not in cls._instances:
             adapter = cls._create_adapter(provider)
@@ -82,8 +91,36 @@ class _AdapterProvider:
         return cls._instances.get(key)
 
     @classmethod
-    def _create_adapter(cls, provider: 'ModelProvider') -> 'Optional[Any]':
-        """Create an adapter instance for the given provider."""
+    async def _get_org(cls, provider: 'ModelProvider', api_key: str) -> 'Optional[Any]':
+        from adapters.tool_calling import ToolCallingMixin
+        from llm.org_keys import OrgKeyCallFailed
+
+        key = (provider.value, hashlib.sha256(api_key.encode()).hexdigest())
+        cached = cls._org_instances.get(key)
+        if cached is not None:
+            cls._org_instances.move_to_end(key)
+            return cached
+        adapter = cls._create_adapter(provider, api_key=api_key)
+        if adapter is None or not isinstance(adapter, ToolCallingMixin):
+            return None
+        try:
+            await adapter.initialize()
+        except PHIEgressRefused:
+            raise
+        except Exception as e:
+            logger.warning("Initializing the %s adapter on an organisation key failed (%s)",
+                           provider.value, type(e).__name__)
+            raise OrgKeyCallFailed(provider.value) from None
+        cls._org_instances[key] = adapter
+        while len(cls._org_instances) > cls.ORG_CACHE_SIZE:
+            cls._org_instances.popitem(last=False)
+        return adapter
+
+    @classmethod
+    def _create_adapter(cls, provider: 'ModelProvider', api_key: Optional[str] = None) -> 'Optional[Any]':
+        """Create an adapter instance for the given provider. ``api_key`` is an organisation's
+        own key; without one the platform's environment key is used."""
+        org_key = api_key
         import os
         from adapters.models import AdapterConfig, AdapterCategory
         from core.config import get_settings
@@ -116,7 +153,7 @@ class _AdapterProvider:
                 ))
             elif provider == ModelProvider.ANTHROPIC:
                 from adapters.implementations.ai.claude_adapter import ClaudeAdapter
-                api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+                api_key = org_key or os.environ.get("ANTHROPIC_API_KEY", "")
                 if not api_key:
                     return None
                 return ClaudeAdapter(AdapterConfig(
@@ -129,7 +166,7 @@ class _AdapterProvider:
                 ))
             elif provider == ModelProvider.OPENAI:
                 from adapters.implementations.ai.openai_adapter import OpenAIAdapter
-                api_key = os.environ.get("OPENAI_API_KEY", "")
+                api_key = org_key or os.environ.get("OPENAI_API_KEY", "")
                 if not api_key:
                     return None
                 return OpenAIAdapter(AdapterConfig(
@@ -164,7 +201,7 @@ class _AdapterProvider:
                 except ImportError:
                     return None
                 if provider == ModelProvider.GEMINI:
-                    api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+                    api_key = org_key or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
                     if not api_key:
                         return None
                     return GeminiAdapter(AdapterConfig(
@@ -227,6 +264,16 @@ class _AdapterProvider:
     def reset(cls):
         """Reset all cached adapter instances (for testing)."""
         cls._instances.clear()
+        cls._org_instances.clear()
+
+
+def _call_tenant(tenant_id: Optional[str]) -> Optional[str]:
+    """The tenant a call is made for: the one given, else the request's (never the default-tenant
+    fallback of get_current_tenant_id: no tenant means the platform pays)."""
+    if tenant_id is not None:
+        return tenant_id
+    from core.tenant_context import get_tenant_id_or_none
+    return get_tenant_id_or_none()
 
 
 class LLMService:
@@ -275,6 +322,7 @@ class LLMService:
         context: Optional[Dict[str, Any]] = None,
         org_settings: Optional[Any] = None,
         think: Optional[bool] = None,
+        tenant_id: Optional[str] = None,
     ) -> LLMResponse:
         """
         Generate text using the best available LLM.
@@ -328,7 +376,8 @@ class LLMService:
             think=think,
             cache_key=cache_key,
             context=context,
-            org_settings=org_settings
+            org_settings=org_settings,
+            tenant_id=_call_tenant(tenant_id),
         )
         
         # Check cache
@@ -372,6 +421,7 @@ class LLMService:
         messages: Optional[List[Dict[str, Any]]] = None,  # Multi-turn conversation
         org_settings: Optional[Any] = None,
         think: Optional[bool] = None,
+        tenant_id: Optional[str] = None,
     ) -> LLMToolResponse:
         """
         Generate text with tool calling support.
@@ -408,14 +458,16 @@ class LLMService:
         start_time = datetime.utcnow()
 
         # Determine which model we'll use
+        tenant_id = _call_tenant(tenant_id)
         temp_request = LLMRequest(
             prompt=prompt or "",
             user_settings=user_settings,
             model_override=model_override,
             task_type=task_type,
-            org_settings=org_settings
+            org_settings=org_settings,
+            tenant_id=tenant_id,
         )
-        model, tier = await self.generation_engine._select_model(temp_request)
+        model, tier, org_key = await self.generation_engine.select_route(temp_request)
         provider = get_provider_from_model(model)
 
         logger.info(f"generate_with_tools: Using model={model}, provider={provider.value}")
@@ -440,6 +492,8 @@ class LLMService:
                 user_settings=user_settings,
                 messages=messages,
                 think=think,
+                api_key=org_key,
+                tenant_id=tenant_id,
             )
         else:
             # Fallback to text-based tool calling. Pin the model already selected
@@ -459,7 +513,8 @@ class LLMService:
                 tool_choice=tool_choice,
                 context=context,
                 start_time=start_time,
-                messages=messages
+                messages=messages,
+                tenant_id=tenant_id,
             )
 
     async def generate_with_tools_stream(
@@ -477,6 +532,7 @@ class LLMService:
         messages: Optional[List[Dict[str, Any]]] = None,
         org_settings: Optional[Any] = None,
         think: Optional[bool] = None,
+        tenant_id: Optional[str] = None,
     ):
         """Stream text deltas from tool-augmented generation.
 
@@ -501,14 +557,16 @@ class LLMService:
 
         start_time = datetime.utcnow()
 
+        tenant_id = _call_tenant(tenant_id)
         temp_request = LLMRequest(
             prompt=prompt or "",
             user_settings=user_settings,
             model_override=model_override,
             task_type=task_type,
             org_settings=org_settings,
+            tenant_id=tenant_id,
         )
-        model, tier = await self.generation_engine._select_model(temp_request)
+        model, tier, org_key = await self.generation_engine.select_route(temp_request)
         provider = get_provider_from_model(model)
 
         native_supported = self._supports_native_tools(provider, model)
@@ -522,6 +580,7 @@ class LLMService:
                 temperature=temperature, max_tokens=max_tokens,
                 system_prompt=system_prompt, tool_choice=tool_choice,
                 context=context, start_time=start_time, messages=messages,
+                tenant_id=tenant_id,
             )
             if result.text:
                 yield {"type": "text_delta", "text": result.text}
@@ -530,7 +589,8 @@ class LLMService:
 
         # Native tool calling with streaming
         try:
-            adapter = await _AdapterProvider.get(provider)
+            adapter = await (_AdapterProvider.get(provider, api_key=org_key) if org_key
+                             else _AdapterProvider.get(provider))
             if not adapter:
                 result = await self._generate_with_text_tools(
                     prompt=prompt, tools=tools, user_settings=user_settings,
@@ -538,6 +598,7 @@ class LLMService:
                     temperature=temperature, max_tokens=max_tokens,
                     system_prompt=system_prompt, tool_choice=tool_choice,
                     context=context, start_time=start_time, messages=messages,
+                    tenant_id=tenant_id,
                 )
                 if result.text:
                     yield {"type": "text_delta", "text": result.text}
@@ -591,7 +652,14 @@ class LLMService:
             yield {"type": "complete", "response": _with_resolution_source(llm_response, temp_request)}
 
         except Exception as e:
-            logger.error(f"{provider.value} streaming tool calling failed: {e}")
+            if org_key:
+                # Never the provider's text: it may echo the organisation's key.
+                from llm.org_keys import OrgKeyCallFailed
+                logger.error("%s streaming tool calling on an organisation key failed (%s)",
+                             provider.value, type(e).__name__)
+                e = e if isinstance(e, OrgKeyCallFailed) else OrgKeyCallFailed(provider.value)
+            else:
+                logger.error(f"{provider.value} streaming tool calling failed: {e}")
             yield {"type": "error", "message": str(e)}
             if accumulated_text:
                 # The caller already has this text (a voice call has already spoken it);
@@ -609,6 +677,7 @@ class LLMService:
                 temperature=temperature, max_tokens=max_tokens,
                 system_prompt=system_prompt, tool_choice=tool_choice,
                 context=context, start_time=start_time, messages=messages,
+                tenant_id=tenant_id,
             )
             if result.text:
                 yield {"type": "text_delta", "text": result.text}
@@ -633,10 +702,14 @@ class LLMService:
         user_settings: Optional[UserLLMSettings],
         messages: Optional[List[Dict[str, Any]]] = None,
         think: Optional[bool] = None,
+        api_key: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> LLMToolResponse:
-        """Generate using native tool calling APIs via adapter framework."""
+        """Generate using native tool calling APIs via adapter framework. ``api_key`` is the
+        organisation's own key for ``provider`` when it pays (G109)."""
         try:
-            adapter = await _AdapterProvider.get(provider)
+            adapter = await (_AdapterProvider.get(provider, api_key=api_key) if api_key
+                             else _AdapterProvider.get(provider))
             if not adapter:
                 logger.info(f"No adapter for {provider.value} - using text-based fallback")
                 return await self._generate_with_text_tools(
@@ -644,7 +717,7 @@ class LLMService:
                     model_override=model, task_type="tool_use", temperature=temperature,
                     max_tokens=max_tokens, system_prompt=system_prompt,
                     tool_choice=tool_choice, context=None, start_time=start_time,
-                    messages=messages
+                    messages=messages, tenant_id=tenant_id,
                 )
 
             tc_request = self._build_tool_calling_request(
@@ -660,14 +733,19 @@ class LLMService:
                 model=model, user_settings=user_settings
             )
         except Exception as e:
-            logger.error(f"{provider.value} native tool calling failed: {e}")
+            if api_key:
+                # Never the provider's text: it may echo the organisation's key.
+                logger.error("%s native tool calling on an organisation key failed (%s)",
+                             provider.value, type(e).__name__)
+            else:
+                logger.error(f"{provider.value} native tool calling failed: {e}")
             logger.info("Falling back to text-based tool calling")
             return await self._generate_with_text_tools(
                 prompt=prompt, tools=tools, user_settings=user_settings,
                 model_override=model, task_type="tool_use", temperature=temperature,
                 max_tokens=max_tokens, system_prompt=system_prompt,
                 tool_choice=tool_choice, context=None, start_time=start_time,
-                messages=messages
+                messages=messages, tenant_id=tenant_id,
             )
 
     # ── Adapter bridge helpers ────────────────────────────────────────────
@@ -787,9 +865,11 @@ class LLMService:
         tool_choice: str,
         context: Optional[Dict[str, Any]],
         start_time: datetime,
-        messages: Optional[List[Dict[str, Any]]] = None
+        messages: Optional[List[Dict[str, Any]]] = None,
+        tenant_id: Optional[str] = None,
     ) -> LLMToolResponse:
-        """Generate using text-based tool calling (fallback for unsupported providers)."""
+        """Generate using text-based tool calling (fallback for unsupported providers). The call
+        keeps its tenant, so an organisation's key still pays and the platform's is never tried."""
         import json
         import uuid
 
@@ -827,7 +907,8 @@ class LLMService:
             max_tokens=max_tokens or 2000,
             system_prompt=full_system_prompt,
             response_format="json",
-            context=context
+            context=context,
+            tenant_id=tenant_id,
         )
 
         # Generate response
@@ -1086,7 +1167,8 @@ Always respond with valid JSON."""
         user_settings: Optional[UserLLMSettings] = None,
         context: Optional[Dict[str, Any]] = None,
         model: Optional[str] = None,
-        org_settings: Optional[Any] = None
+        org_settings: Optional[Any] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[WorkflowStep]:
         """
         Generate workflow steps from natural language.
@@ -1213,7 +1295,8 @@ OUTPUT FORMAT for each step:
             context=context,
             response_format="structured",
             system_prompt=system_prompt,
-            org_settings=org_settings
+            org_settings=org_settings,
+            tenant_id=tenant_id,
         )
         
         # Extract steps from response
@@ -1231,7 +1314,8 @@ OUTPUT FORMAT for each step:
         model: Optional[str] = None,
         examples: Optional[List[Dict]] = None,
         user_settings: Optional[UserLLMSettings] = None,
-        org_settings: Optional[Any] = None
+        org_settings: Optional[Any] = None,
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Generate structured output matching a schema.
@@ -1258,7 +1342,8 @@ OUTPUT FORMAT for each step:
             response_format="json",
             schema=schema,
             system_prompt="Generate JSON output that matches the provided schema exactly.",
-            org_settings=org_settings
+            org_settings=org_settings,
+            tenant_id=tenant_id,
         )
         
         # Parse and validate JSON with robust extraction

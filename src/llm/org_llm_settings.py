@@ -103,6 +103,37 @@ class OrgLLMSettings(BaseModel):
             return normalize_provider(provider) in self.api_key_refs
         return len(self.api_key_refs) > 0
 
+    def public_dict(self) -> Dict[str, Any]:
+        """The settings as an API may return them: which providers have a saved key, never the
+        credential references themselves."""
+        data = self.model_dump()
+        data.pop("api_key_refs", None)
+        data["api_key_providers"] = sorted(self.api_key_refs)
+        data["has_own_key"] = self.has_own_key()
+        return data
+
+
+# Provider -> the adapter whose tenant credential holds the org's own key for it. The adapter is
+# the first one ai_process_node routes that provider to (tier_resolver.PROVIDER_TO_ADAPTER)
+# that calls the provider with an API key. Providers missing here take no organization key:
+# local models (ollama, vllm) need none, and Vertex AI authenticates with a service account.
+ORG_KEY_ADAPTERS = {
+    "openai": "openai",
+    "anthropic": "claude",
+    "gemini": "gemini",
+    "deepseek": "deepseek",
+    "dashscope": "dashscope",
+}
+
+
+def org_key_adapter(provider: Optional[str]) -> Optional[str]:
+    """The adapter whose tenant credential holds an org's key for ``provider``, or None."""
+    return ORG_KEY_ADAPTERS.get(normalize_provider(provider) or "")
+
+
+def org_key_credential_name(provider: str) -> str:
+    return f"org-llm-{normalize_provider(provider)}"
+
 
 async def get_org_llm_settings(
     tenant_id: str,

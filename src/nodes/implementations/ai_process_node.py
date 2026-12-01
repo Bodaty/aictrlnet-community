@@ -20,6 +20,8 @@ from events.event_bus import event_bus
 from adapters.registry import adapter_registry
 from adapters.models import AdapterConfig, AdapterCategory, AdapterRequest
 from core import ai_budget
+from core.failure_counter import FailureCounter
+from llm.org_keys import OrgKeyCallFailed
 from core.phi_egress import (
     ALLOWLIST_SETTING,
     PHI_REFUSAL_MARKER,
@@ -32,30 +34,10 @@ from core.phi_egress import (
 logger = logging.getLogger(__name__)
 
 
-class _FailureCounter:
-    """How often an AI step's bookkeeping failed, in this process.
-
-    Also exported as a Prometheus counter where prometheus_client is installed.
-    """
-
-    def __init__(self, name: str, documentation: str) -> None:
-        self.count = 0
-        try:
-            from prometheus_client import Counter
-            self._metric = Counter(name, documentation)
-        except Exception:
-            self._metric = None
-
-    def inc(self) -> None:
-        self.count += 1
-        if self._metric is not None:
-            self._metric.inc()
-
-
-AI_USAGE_WRITE_FAILED = _FailureCounter(
+AI_USAGE_WRITE_FAILED = FailureCounter(
     "aictrlnet_ai_usage_write_failed_total", "AI step usage or audit rows that could not be written")
 # The billing-period call limit fails open: a check that errors lets the call through.
-AI_LIMIT_CHECK_FAILED = _FailureCounter(
+AI_LIMIT_CHECK_FAILED = FailureCounter(
     "aictrlnet_ai_limit_check_failed_total", "AI step call-limit checks that errored and let the call through")
 
 
@@ -356,7 +338,11 @@ class AIProcessNode(BaseNode):
         )
         adapter = adapter_class(adapter_config)
         await adapter.start()
-        self._meter_adapter_calls(adapter, adapter_id)
+        # The tenant's own credential pays for the call; else the platform does (G109).
+        from nodes.template_utils import tenant_has_own_adapter_credentials
+        own_credentials = bool(credentials) and await tenant_has_own_adapter_credentials(adapter_id, tenant_id)
+        self._meter_adapter_calls(adapter, adapter_id, tenant_id=tenant_id,
+                                  paid_by="org" if own_credentials else "platform")
 
         # Build template context: input_data keys available both at top level
         # and under "input_data" prefix so {{key}} and {{input_data.key}} work.
@@ -745,6 +731,7 @@ class AIProcessNode(BaseNode):
                 currency="USD",
                 resource_metadata={
                     "source": "ai_step",
+                    "paid_by": getattr(self, "_ai_paid_by", "platform"),
                     "status": status,
                     "error": error,
                     "ai_task": ai_task,
@@ -765,33 +752,56 @@ class AIProcessNode(BaseNode):
             logger.warning("AI usage row not written for tenant %s, step %s: %s",
                            tenant_id, self.config.id, e)
 
-    def _meter_adapter_calls(self, adapter: Any, adapter_id: str) -> None:
-        """Add each model call's cost (core/ai_budget.call_cost_usd) to this step's spend."""
-        self._ai_spend_usd = 0.0
+    def _meter_adapter_calls(self, adapter: Any, adapter_id: str, tenant_id: Optional[str] = None,
+                             paid_by: str = "platform") -> None:
+        """Add each model call's cost (core/ai_budget.call_cost_usd) to this step's spend, as paid
+        by the platform or by the organisation's own key, and put the run's tenant in each request's
+        context (the llm-service bridge reads it so the tenant's own key pays).
+
+        ``paid_by`` is who pays when the adapter doesn't say; the bridge reports it per call."""
+        self._ai_spend_usd = 0.0     # paid by the platform: counts against the daily AI budget
+        self._org_spend_usd = 0.0    # paid by the organisation's own key: recorded, not budgeted
+        self._paid_by_default = paid_by
         execute = adapter.execute
 
         async def metered_execute(request):
+            context = getattr(request, "context", None)
+            if tenant_id and isinstance(context, dict):
+                context.setdefault("tenant_id", tenant_id)
             response = await execute(request)
-            self._ai_spend_usd += ai_budget.call_cost_usd(adapter_id, request, response)
+            cost = ai_budget.call_cost_usd(adapter_id, request, response)
+            payer = (getattr(response, "metadata", None) or {}).get("paid_by") or paid_by
+            if payer == "org":
+                self._org_spend_usd += cost
+            else:
+                self._ai_spend_usd += cost
             return response
 
         adapter.execute = metered_execute
 
     async def _record_ai_spend(self, tenant_id: Optional[str]) -> float:
-        """Record this step's AI spend against a tenant with a daily budget, once.
+        """Record this step's platform-paid AI spend against a tenant with a daily budget, once.
+        Spend on the organisation's own key isn't budgeted (the budget caps what the platform pays).
 
-        Returns the spend taken, for the call's usage row.
+        Returns the step's whole spend, for the call's usage row, and sets ``_ai_paid_by``.
         """
         spend, self._ai_spend_usd = getattr(self, "_ai_spend_usd", 0.0), 0.0
+        org_spend, self._org_spend_usd = getattr(self, "_org_spend_usd", 0.0), 0.0
+        if org_spend > 0:
+            self._ai_paid_by = "mixed" if spend > 0 else "org"
+        elif spend > 0:
+            self._ai_paid_by = "platform"
+        else:
+            self._ai_paid_by = getattr(self, "_paid_by_default", "platform")
         if not tenant_id or spend <= 0:
-            return spend
+            return spend + org_spend
         try:
             budgeted = await ai_budget.daily_budget_usd(tenant_id) is not None
         except ai_budget.CounterUnavailable:
             budgeted = True  # unknown: record it; a failed record blocks only a tenant known to have a budget
         if budgeted:
             await ai_budget.record_spend(tenant_id, spend)
-        return spend
+        return spend + org_spend
 
     async def _audit_llm_call(
         self,
@@ -979,6 +989,8 @@ class AIProcessNode(BaseNode):
                 )
             except PHIEgressRefused:
                 raise  # R-04: the chat retry would be a second egress attempt
+            except OrgKeyCallFailed:
+                raise  # G109: the organisation's own key failed; a retry would only fail again
             except Exception as primary_error:
                 if no_text_retry:
                     logger.warning(

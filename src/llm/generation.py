@@ -157,8 +157,8 @@ class LLMGenerationEngine:
         if scripted_mode():
             return await generate_response(request)
         
-        # Select the best model
-        model, tier = await self._select_model(request)
+        # Select the best model, and the organisation's own key when it pays (G109)
+        model, tier, org_key = await self.select_route(request)
         provider = get_provider_from_model(model)
 
         # R-04: decide before the provider is touched. The adapter layer would
@@ -175,11 +175,11 @@ class LLMGenerationEngine:
             # This ensures ALL providers (not just Ollama) get workflow-specific prompts
             if request.task_type == "workflow_generation":
                 logger.info(f"Using workflow-specific generation for {provider.value}")
-                response = await self._generate_workflow_with_any_provider(request, model, provider)
+                response = await self._generate_workflow_with_any_provider(request, model, provider, api_key=org_key)
             elif provider == ModelProvider.OLLAMA:
                 response = await self._generate_with_ollama(request, model)
             else:
-                response = await self._generate_with_adapter(request, model, provider)
+                response = await self._generate_with_adapter(request, model, provider, api_key=org_key)
         except PHIEgressRefused:
             # R-04: a refusal is an answer, not a provider failure. Never
             # enter the fallback branch on it.
@@ -188,7 +188,8 @@ class LLMGenerationEngine:
             # WARNING, not ERROR: this is one provider failing before we try to
             # recover. Every terminal path below logs ERROR and re-raises, so
             # nothing is lost — and a fallback that then succeeds must not leave
-            # an ERROR record behind a 200 response.
+            # an ERROR record behind a 200 response. On an organisation's key the
+            # error is OrgKeyCallFailed, which carries no provider text.
             logger.warning(f"Generation failed with {provider.value}: {e}")
             # On Cloud Run, Ollama is NOT available (no localhost:11434)
             # Only fallback to Ollama if we're NOT on GCP and NOT already using Ollama/vLLM
@@ -225,6 +226,7 @@ class LLMGenerationEngine:
             response.model_used = model
             response.provider = provider
             response.tier = tier
+        response.metadata["paid_by"] = "org" if org_key and not fallback_used else "platform"
         response.response_time = (datetime.utcnow() - start_time).total_seconds()
         response.cost = self._calculate_cost(response.model_used, response.tokens_used)
 
@@ -233,16 +235,33 @@ class LLMGenerationEngine:
 
         return response
     
-    async def _select_model(self, request: LLMRequest) -> Tuple[str, ModelTier]:
-        """The model for the request (see _choose_model), limited on hosted to what the
-        platform's own credentials may run (llm.tier_resolver.platform_allowed_model)."""
+    async def select_route(self, request: LLMRequest) -> Tuple[str, ModelTier, Optional[str]]:
+        """The model for the request (see _choose_model) and the organisation's own key for its
+        provider (llm.org_keys.org_api_key), or None when the platform pays.
+
+        A call the platform pays for is limited on hosted to what the platform's credentials may
+        run (llm.tier_resolver.platform_allowed_model); a call on the organisation's own key keeps
+        its model. The key is returned to the caller that builds the client, never stored on the
+        request.
+        """
+        from llm.org_keys import org_api_key
         from llm.tier_resolver import platform_allowed_model
 
         model, tier = await self._choose_model(request)
+        org_key = await org_api_key(get_provider_from_model(model).value, request.tenant_id)
+        if org_key:
+            return model, tier, org_key
         allowed = platform_allowed_model(model)
         if allowed != model:
             request.resolution_source = "system_default"
-            return allowed, classify_model_tier(allowed)
+            model, tier = allowed, classify_model_tier(allowed)
+            # The default's provider may be one the organisation has its own key for.
+            org_key = await org_api_key(get_provider_from_model(model).value, request.tenant_id)
+        return model, tier, org_key
+
+    async def _select_model(self, request: LLMRequest) -> Tuple[str, ModelTier]:
+        """The model for the request (see select_route)."""
+        model, tier, _ = await self.select_route(request)
         return model, tier
 
     async def _choose_model(self, request: LLMRequest) -> Tuple[str, ModelTier]:
@@ -595,7 +614,8 @@ class LLMGenerationEngine:
             raise
 
     async def _generate_workflow_with_any_provider(
-        self, request: LLMRequest, model: str, provider: ModelProvider
+        self, request: LLMRequest, model: str, provider: ModelProvider,
+        api_key: Optional[str] = None,
     ) -> LLMResponse:
         """
         Generate workflow steps using ANY provider with workflow-specific prompts.
@@ -679,9 +699,10 @@ Return ONLY the JSON array, no other text or explanation."""
                 from adapters.models import AdapterConfig, AdapterCategory
 
                 adapter = None
+                org_key = api_key   # the organisation's own key, when it pays (G109)
                 try:
                     if provider == ModelProvider.ANTHROPIC:
-                        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+                        api_key = org_key or os.environ.get("ANTHROPIC_API_KEY", "")
                         if not api_key:
                             raise RuntimeError("ANTHROPIC_API_KEY not configured")
                         from adapters.implementations.ai.claude_adapter import ClaudeAdapter
@@ -694,7 +715,7 @@ Return ONLY the JSON array, no other text or explanation."""
                             timeout_seconds=120.0,
                         ))
                     elif provider == ModelProvider.OPENAI:
-                        api_key = os.environ.get("OPENAI_API_KEY", "")
+                        api_key = org_key or os.environ.get("OPENAI_API_KEY", "")
                         if not api_key:
                             raise RuntimeError("OPENAI_API_KEY not configured")
                         from adapters.implementations.ai.openai_adapter import OpenAIAdapter
@@ -714,7 +735,7 @@ Return ONLY the JSON array, no other text or explanation."""
                         if provider == ModelProvider.VERTEX_AI:
                             adapter = GeminiAdapter(system_mode=True)
                         else:
-                            api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+                            api_key = org_key or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
                             if not api_key:
                                 raise RuntimeError("GOOGLE_API_KEY/GEMINI_API_KEY not configured")
                             adapter = GeminiAdapter(AdapterConfig(
@@ -795,6 +816,10 @@ Return ONLY the JSON array, no other text or explanation."""
                             credentials={},
                             timeout_seconds=120.0,
                         ))
+                    elif provider in (ModelProvider.DEEPSEEK, ModelProvider.DASHSCOPE):
+                        adapter = self._keyed_adapter(provider, org_key, "workflow")
+                        if adapter is None:
+                            raise RuntimeError(f"{provider.value} adapter not available")
                     else:
                         raise ValueError(f"Unknown provider: {provider}")
 
@@ -888,6 +913,11 @@ Return ONLY the JSON array, no other text or explanation."""
                             logger.warning(f"Error cleaning up {provider.value} adapter: {cleanup_error}")
 
         except Exception as e:
+            if api_key:
+                from llm.org_keys import OrgKeyCallFailed
+                logger.error("Workflow generation on an organisation's %s key failed (%s)",
+                             provider.value, type(e).__name__)
+                raise OrgKeyCallFailed(provider.value) from None
             logger.error(f"Workflow generation failed with {provider.value}: {e}")
             raise
 
@@ -1130,7 +1160,8 @@ Return ONLY the JSON array, no other text or explanation."""
             return steps
         return None
 
-    async def _generate_with_adapter(self, request: LLMRequest, model: str, provider: ModelProvider) -> LLMResponse:
+    async def _generate_with_adapter(self, request: LLMRequest, model: str, provider: ModelProvider,
+                                     api_key: Optional[str] = None) -> LLMResponse:
         """
         Generate using existing adapters from Community/Business/Enterprise editions.
 
@@ -1141,12 +1172,15 @@ Return ONLY the JSON array, no other text or explanation."""
         try:
             # Try the cached adapter pool first
             from llm.service import _AdapterProvider
-            adapter = await _AdapterProvider.get(provider)
+            # An organisation's own key is passed only when it pays; a platform call is unchanged.
+            adapter = await (_AdapterProvider.get(provider, api_key=api_key) if api_key
+                             else _AdapterProvider.get(provider))
 
             if adapter is None:
                 # For HuggingFace or other providers without ToolCallingMixin,
                 # fall back to direct instantiation
-                adapter = await self._create_direct_adapter(provider)
+                adapter = await (self._create_direct_adapter(provider, api_key=api_key) if api_key
+                                 else self._create_direct_adapter(provider))
                 if adapter is None:
                     raise ValueError(f"No adapter available for {provider.value}")
 
@@ -1163,10 +1197,21 @@ Return ONLY the JSON array, no other text or explanation."""
                 # Cached adapter — no init/shutdown needed
                 return await self._execute_adapter_chat(adapter, request, model, provider)
 
-        except ImportError as e:
-            logger.error(f"Could not import adapter for {provider.value}: {e}")
-            raise ValueError(f"Adapter for {provider.value} not available: {e}")
+        except PHIEgressRefused:
+            raise
         except Exception as e:
+            if api_key:
+                # A call on the organisation's own key fails as such, with no provider text (it
+                # may echo the key), and is never retried on the platform's key.
+                from llm.org_keys import OrgKeyCallFailed
+                logger.warning("%s generation on an organisation key failed (%s)",
+                               provider.value, type(e).__name__)
+                if isinstance(e, OrgKeyCallFailed):
+                    raise
+                raise OrgKeyCallFailed(provider.value) from None
+            if isinstance(e, ImportError):
+                logger.error(f"Could not import adapter for {provider.value}: {e}")
+                raise ValueError(f"Adapter for {provider.value} not available: {e}")
             # WARNING, not ERROR: this re-raises immediately, and the caller
             # logs the failure at the point where it decides whether the
             # request is actually lost. Logging ERROR here double-reported
@@ -1174,8 +1219,30 @@ Return ONLY the JSON array, no other text or explanation."""
             logger.warning(f"{provider.value} generation failed: {e}")
             raise
 
-    async def _create_direct_adapter(self, provider: ModelProvider):
+    def _keyed_adapter(self, provider: ModelProvider, api_key: Optional[str], purpose: str):
+        """A DeepSeek or DashScope adapter on ``api_key`` (an organisation's own key), else on the
+        platform's environment key, which the adapter reads itself."""
+        from adapters.models import AdapterConfig, AdapterCategory
+
+        config = dict(name=f"{provider.value}-{purpose}", version="1.0.0", category=AdapterCategory.AI,
+                      timeout_seconds=120.0)
+        if api_key:
+            config.update(api_key=api_key, credentials={"api_key": api_key})
+        try:
+            if provider == ModelProvider.DEEPSEEK:
+                from adapters.implementations.ai.deepseek_adapter import DeepSeekAdapter
+                return DeepSeekAdapter(AdapterConfig(**config))
+            if provider == ModelProvider.DASHSCOPE:
+                from business_adapters.implementations.ai.dashscope_adapter import DashScopeAdapter
+                return DashScopeAdapter(AdapterConfig(**config))
+        except ImportError:
+            return None
+        return None
+
+    async def _create_direct_adapter(self, provider: ModelProvider, api_key: Optional[str] = None):
         """Create a one-off adapter for providers not in _AdapterProvider."""
+        if provider in (ModelProvider.DEEPSEEK, ModelProvider.DASHSCOPE):
+            return self._keyed_adapter(provider, api_key, "gen")
         try:
             if provider == ModelProvider.HUGGINGFACE:
                 from adapters.implementations.ai.huggingface_adapter import HuggingFaceAdapter

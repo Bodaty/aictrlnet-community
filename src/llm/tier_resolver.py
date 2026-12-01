@@ -84,6 +84,25 @@ def platform_allowed_model(model: Optional[str]) -> Optional[str]:
     return default
 
 
+class PlatformModelRefused(ValueError):
+    """The platform's own key may not run this model here, and the model the platform does run
+    belongs to another provider."""
+
+
+def platform_model_for_adapter(model: Optional[str], provider: str) -> Optional[str]:
+    """For an adapter of ``provider`` running on the platform's environment key: the model it may
+    run (platform_allowed_model). If that model belongs to another provider, the adapter can't run
+    it, and the call is refused with what to do instead."""
+    allowed = platform_allowed_model(model)
+    if allowed == model:
+        return model
+    if provider_for_model_name(allowed or "") != provider:
+        raise PlatformModelRefused(
+            f"On this deployment the platform's {provider} key doesn't run {model!r}. "
+            f"Save your organisation's own {provider} key in Settings › AI Model Configuration to use it.")
+    return allowed
+
+
 def provider_for_model_name(model: str) -> str:
     """Provider a model name routes to, by the same heuristics the auto-select
     path uses. Pure, so the PHI boot guard can apply it to a Settings value."""

@@ -162,6 +162,10 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
             or config.credentials.get("api_key")
             or os.environ.get("ANTHROPIC_API_KEY")
         )
+        # On the platform's environment key, hosted runs only the system default model
+        # (llm.tier_resolver.platform_allowed_model); a configured key, an organisation's or a
+        # user's, runs any model.
+        self._platform_credentials = not (config.api_key or config.credentials.get("api_key"))
         
         # Check if we're in discovery-only mode
         self.discovery_only = config.custom_config.get("discovery_only", False)
@@ -279,11 +283,27 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
             )
         ]
     
+    # Capabilities whose model the platform pays for by the token; on the platform's key they are
+    # limited to the model hosted lets it run.
+    _PLATFORM_LIMITED_CAPABILITIES = frozenset({"answer", "chat_completion", "text_completion", "analyze_image"})
+
+    def _platform_model(self, model: Optional[str]) -> Optional[str]:
+        """The model this adapter may run: any on a configured key; on the platform's environment
+        key, what hosted lets it run (llm.tier_resolver.platform_model_for_adapter)."""
+        if not getattr(self, "_platform_credentials", False):
+            return model
+        from llm.tier_resolver import platform_model_for_adapter
+        return platform_model_for_adapter(model, "anthropic")
+
     async def execute(self, request: AdapterRequest) -> AdapterResponse:
         """Execute a request to Claude."""
         self._assert_phi_egress_allowed(request)
         # Validate request
         self.validate_request(request)
+        if self._platform_credentials and request.capability in self._PLATFORM_LIMITED_CAPABILITIES:
+            requested = request.parameters.get("model") or (GEO_ANSWER_MODEL if request.capability == "answer" else None)
+            if requested:
+                request.parameters["model"] = self._platform_model(requested)
         
         # Route to appropriate handler
         if request.capability == "answer":
@@ -698,6 +718,8 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
         api_key = self.api_key or os.environ.get("ANTHROPIC_API_KEY")
         if not api_key:
             raise Exception("ANTHROPIC_API_KEY not available")
+        if self._platform_credentials:
+            request.model = self._platform_model(request.model)
 
         # Convert tools to Anthropic format (input_schema, not parameters)
         anthropic_tools = []

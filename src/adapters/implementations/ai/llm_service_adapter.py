@@ -7,6 +7,7 @@ import httpx
 from datetime import datetime
 
 from adapters.base_adapter import BaseAdapter
+from llm.org_keys import OrgKeyCallFailed
 from core.phi_egress import PHIEgressRefused, assert_local_service_endpoint
 from adapters.models import (
     AdapterCapability,
@@ -105,12 +106,17 @@ class LLMServiceAdapter(BaseAdapter):
         # Preserve AdapterRequest metadata before normalizing to dict
         request_id = getattr(task, 'id', 'llm-service-internal')
         capability = getattr(task, 'capability', 'generate')
+        # Whose call this is (the AI step puts the run's tenant in the request context): that
+        # tenant's own key pays, if it saved one (G109).
+        tenant_id = (getattr(task, 'context', None) or {}).get("tenant_id")
 
         # Normalise: convert AdapterRequest to dict
         if hasattr(task, 'capability'):
             operation = task.capability
             params = task.parameters if hasattr(task, 'parameters') else {}
             task = {"operation": operation, **params}
+        if tenant_id:
+            task = {**task, "_tenant_id": tenant_id}
 
         try:
             operation = task.get("operation", "generate")
@@ -139,13 +145,18 @@ class LLMServiceAdapter(BaseAdapter):
                 metadata={
                     "adapter": "llm_service",
                     "operation": operation,
-                    "cached": result.get("cached", False) if isinstance(result, dict) else False
+                    "cached": result.get("cached", False) if isinstance(result, dict) else False,
+                    "paid_by": result.get("paid_by", "platform") if isinstance(result, dict) else "platform",
                 }
             )
 
         except PHIEgressRefused:
             # R-04: an error RESULT makes ai_process_node retry as chat, i.e.
             # a second egress attempt. A refusal must propagate as an error.
+            raise
+        except OrgKeyCallFailed:
+            # G109: the organisation's own key failed. An error result would be retried as chat;
+            # it must fail, and never be retried on the platform's key.
             raise
         except Exception as e:
             logger.error(f"LLM Service execution failed: {e}")
@@ -173,6 +184,8 @@ class LLMServiceAdapter(BaseAdapter):
         max_tokens = task.get("max_tokens", 1000)
         temperature = task.get("temperature", 0.7)
 
+        tenant_id = task.get("_tenant_id")
+
         # Try direct Python call first (avoids HTTP auth issues on Cloud Run)
         try:
             from llm.service import llm_service
@@ -183,6 +196,8 @@ class LLMServiceAdapter(BaseAdapter):
                 prompt=prompt,
                 max_tokens=max_tokens,
                 temperature=temperature,
+                tenant_id=tenant_id,
+                system_prompt=task.get("_system"),
             )
             # LLMResponse has: text, model_used, tokens_used, cost, cache_hit
             return {
@@ -191,10 +206,16 @@ class LLMServiceAdapter(BaseAdapter):
                 "usage": {"total_tokens": result.tokens_used},
                 "cached": result.cache_hit,
                 "cost": result.cost,
+                "paid_by": (result.metadata or {}).get("paid_by", "platform"),
             }
         except PHIEgressRefused:
             raise  # R-04: never turn a refusal into an HTTP hop
+        except OrgKeyCallFailed:
+            raise  # G109: an org-key failure never falls back to the platform over HTTP
         except Exception as direct_err:
+            if tenant_id:
+                # The HTTP hop carries no tenant, so it would run on the platform's key.
+                raise
             logger.warning(f"Direct LLM call failed ({type(direct_err).__name__}: {direct_err}), falling back to HTTP")
 
         # Fallback: HTTP call
@@ -222,6 +243,11 @@ class LLMServiceAdapter(BaseAdapter):
         if not messages and "prompt" in task:
             # Convert single prompt to messages format
             messages = [{"role": "user", "content": task["prompt"]}]
+        if task.get("_tenant_id"):
+            # In process, so the tenant's own key pays (the HTTP hop carries no tenant).
+            system = "\n\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "system")
+            prompt = "\n\n".join(str(m.get("content") or "") for m in messages if m.get("role") != "system")
+            return await self._generate({**task, "prompt": prompt, "_system": system or None})
         
         payload = {
             "messages": messages,

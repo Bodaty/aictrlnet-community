@@ -90,6 +90,7 @@ class LLMRequest(BaseModel):
     cache_key: Optional[str] = None                   # For caching
     context: Optional[Dict[str, Any]] = None         # MCP or other context
     org_settings: Optional[Any] = None               # OrgLLMSettings (duck-typed; avoids import cycle)
+    tenant_id: Optional[str] = None                  # Whose call: its own key pays, if saved (G109)
     resolution_source: Optional[str] = None          # Set by the engine: why this model was picked
 
 
