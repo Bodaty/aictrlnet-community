@@ -66,6 +66,12 @@ async def get_runtime_from_api_key(
         )
 
     key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
+    # The request carries no user, so it starts in the default tenant, where row-level
+    # security hides every other tenant's runtimes: find the key's tenant on an admin
+    # session (nothing else read there), then run the rest of the request as that tenant.
+    from core.tenant_binding import bind_request_tenant, tenant_of_runtime_key
+
+    await bind_request_tenant(db, await tenant_of_runtime_key(key_hash))
     result = await db.execute(
         select(RuntimeInstance).where(RuntimeInstance.api_key_hash == key_hash)
     )
@@ -209,10 +215,11 @@ async def deregister_runtime(
     will no longer be accepted for evaluate/report/heartbeat calls.
     """
     # Another tenant's runtime is "not found", so its existence doesn't leak.
+    tenant_id = require_tenant(current_user)
     result = await db.execute(
         select(RuntimeInstance).where(
             RuntimeInstance.id == instance_id,
-            RuntimeInstance.id.in_(runtime_ids_of_tenant(require_tenant(current_user))),
+            RuntimeInstance.id.in_(runtime_ids_of_tenant(tenant_id)),
         )
     )
     instance = result.scalar_one_or_none()

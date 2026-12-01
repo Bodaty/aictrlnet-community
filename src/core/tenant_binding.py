@@ -148,3 +148,32 @@ async def tenant_of_oauth2_token(token: str) -> Optional[str]:
     if client_tenant and not is_dcr_client and str(client_tenant) != str(user_tenant):
         return None
     return str(user_tenant)
+
+
+async def tenant_of_runtime_key(key_hash: str) -> Optional[str]:
+    """The tenant of the runtime holding this API key (None if no runtime has it).
+
+    Business and Enterprise store it on the runtime (their models add the column to the
+    shared table). Community, which has no tenant column, uses the rule it was set from:
+    the registering user's tenant, or, for a runtime with no user, its organization_id.
+    """
+    from models.runtime_gateway import RuntimeInstance
+    from models.user import User
+
+    stored = RuntimeInstance.__table__.c.get("tenant_id")
+    async with get_session_maker()() as admin:
+        admin.info["is_admin"] = True
+        if stored is not None:
+            return (await admin.execute(
+                select(stored).where(RuntimeInstance.__table__.c.api_key_hash == key_hash)
+            )).scalar_one_or_none()
+        row = (await admin.execute(
+            select(User.tenant_id, RuntimeInstance.organization_id, RuntimeInstance.user_id)
+            .select_from(RuntimeInstance)
+            .outerjoin(User, User.id == RuntimeInstance.user_id)
+            .where(RuntimeInstance.api_key_hash == key_hash)
+        )).first()
+    if not row:
+        return None
+    user_tenant, organization_id, user_id = row
+    return user_tenant if user_id is not None else organization_id
