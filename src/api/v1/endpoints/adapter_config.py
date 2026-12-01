@@ -32,6 +32,38 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def _require_credential_writer(db: AsyncSession, current_user: dict, tenant_id: Optional[str]) -> None:
+    """Only the organization's administrator writes a credential its workflows run on.
+
+    A row with a tenant is that tenant's key for every step of every run
+    (``nodes.template_utils.get_adapter_credentials_for_tenant``), and on a self-hosted
+    deployment a row with no tenant is the shared key everyone's steps use. On the hosted
+    service's shared default tenant a row is resolved for its own user only, so there a member
+    keeps saving their own.
+    """
+    from core.iam_access import is_tenant_admin
+    from core.tenant_context import DEFAULT_TENANT_ID
+    from nodes.template_utils import _shared_tenant_is_many_customers
+
+    if (not tenant_id or tenant_id == DEFAULT_TENANT_ID) and _shared_tenant_is_many_customers():
+        return
+    if not await is_tenant_admin(db, current_user, tenant_id or DEFAULT_TENANT_ID):
+        raise HTTPException(
+            status_code=403,
+            detail="Only an administrator of this organization can change its connection credentials: "
+                   "every workflow in the organization uses them",
+        )
+
+
+async def _own_config_for_write(service: "AdapterConfigService", db: AsyncSession, config_id, current_user: dict):
+    """The caller's own configuration, 404 if there is none; 403 unless they may write it."""
+    config = await service.get_config(config_id=config_id, user_id=current_user.get('id'))
+    if not config:
+        raise HTTPException(status_code=404, detail="Configuration not found")
+    await _require_credential_writer(db, current_user, config.tenant_id)
+    return config
+
+
 @router.get("/config", response_model=AdapterConfigListResponse)
 async def list_adapter_configs(
     adapter_type: Optional[str] = Query(None, description="Filter by adapter type"),
@@ -82,6 +114,7 @@ async def create_adapter_config(
 ):
     """Create a new adapter configuration."""
     service = AdapterConfigService(db)
+    await _require_credential_writer(db, current_user, current_user.get('tenant_id'))
 
     # Verify adapter type exists in registry
     registered_types = adapter_registry.adapter_classes
@@ -184,7 +217,8 @@ async def update_adapter_config(
 ):
     """Update an adapter configuration."""
     service = AdapterConfigService(db)
-    
+    await _own_config_for_write(service, db, config_id, current_user)
+
     config = await service.update_config(
         config_id=config_id,
         user_id=current_user.get('id'),
@@ -212,7 +246,8 @@ async def delete_adapter_config(
 ):
     """Delete an adapter configuration."""
     service = AdapterConfigService(db)
-    
+    await _own_config_for_write(service, db, config_id, current_user)
+
     success = await service.delete_config(
         config_id=config_id,
         user_id=current_user.get('id')
@@ -294,15 +329,7 @@ async def activate_adapter_config(
 ):
     """Activate an adapter configuration and create runtime instance."""
     service = AdapterConfigService(db)
-    
-    # Get configuration
-    config = await service.get_config(
-        config_id=config_id,
-        user_id=current_user.get('id')
-    )
-    
-    if not config:
-        raise HTTPException(status_code=404, detail="Configuration not found")
+    config = await _own_config_for_write(service, db, config_id, current_user)
     
     # Activate the adapter
     success = await service.activate_adapter(config)
@@ -328,15 +355,7 @@ async def deactivate_adapter_config(
 ):
     """Deactivate an adapter configuration and remove runtime instance."""
     service = AdapterConfigService(db)
-    
-    # Get configuration
-    config = await service.get_config(
-        config_id=config_id,
-        user_id=current_user.get('id')
-    )
-    
-    if not config:
-        raise HTTPException(status_code=404, detail="Configuration not found")
+    config = await _own_config_for_write(service, db, config_id, current_user)
     
     # Deactivate the adapter
     success = await service.deactivate_adapter(config)

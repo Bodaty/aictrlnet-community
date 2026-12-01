@@ -235,25 +235,6 @@ async def get_current_active_user(current_user: "User" = Depends(get_current_use
     return current_user
 
 
-class RoleChecker:
-    """Dependency to check user roles."""
-
-    def __init__(self, allowed_roles: list[str]):
-        self.allowed_roles = allowed_roles
-
-    async def __call__(self, user=Depends(get_current_user)):
-        """Check if user has required role."""
-        user_roles = get_safe_attr(user, "roles", []) or []
-        if isinstance(user_roles, str):
-            user_roles = [user_roles]
-        if not any(role in self.allowed_roles for role in user_roles):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not enough permissions",
-            )
-        return user
-
-
 # No need for separate dev function - it's integrated above
 
 
@@ -283,8 +264,7 @@ async def verify_token(token: str, db=None) -> Optional[dict]:
             "email": "dev@aictrlnet.com",
             "is_active": True,
             "edition": "enterprise",
-            "role": "admin",
-            "roles": ["user", "admin"],
+            "is_superuser": True,
             "tenant_id": DEFAULT_TENANT_ID,
         }
     # DEV_ONLY_END
@@ -336,8 +316,7 @@ async def verify_token(token: str, db=None) -> Optional[dict]:
                 "email": user.email,
                 "is_active": user.is_active,
                 "edition": settings.EDITION,
-                "role": getattr(user, 'role', 'user'),
-                "roles": getattr(user, 'roles', ['user']),
+                "is_superuser": bool(user.is_superuser),
                 "tenant_id": getattr(user, 'tenant_id', DEFAULT_TENANT_ID),
             }
 
@@ -348,8 +327,7 @@ async def verify_token(token: str, db=None) -> Optional[dict]:
             "email": payload.get("email", "user@example.com"),
             "is_active": True,
             "edition": settings.EDITION,
-            "role": "user",
-            "roles": ["user"],
+            "is_superuser": False,
             "tenant_id": payload.get("tenant_id", DEFAULT_TENANT_ID),
         }
     except jwt.PyJWTError:

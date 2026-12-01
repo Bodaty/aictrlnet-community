@@ -92,6 +92,22 @@ class ConnectionManager:
         for conn in disconnected:
             self.disconnect(conn)
     
+    async def send_to_tenant(self, message: str, tenant_id: str, exclude_user: Optional[str] = None):
+        """Send a message to every connection of one tenant."""
+        disconnected = set()
+
+        for connection, metadata in list(self.connection_metadata.items()):
+            if metadata.get("tenant_id") != tenant_id or metadata.get("user_id") == exclude_user:
+                continue
+            try:
+                await connection.send_text(message)
+            except Exception as e:
+                logger.error(f"Error sending to tenant {tenant_id}: {e}")
+                disconnected.add(connection)
+
+        for conn in disconnected:
+            self.disconnect(conn)
+
     async def send_to_edition(self, message: str, edition: str):
         """Send a message to all users of a specific edition."""
         disconnected = set()
@@ -133,11 +149,14 @@ async def websocket_endpoint(
         await websocket.close(code=1008, reason="Authentication failed")
         return
     
+    # Decided once, against the database: only the tenant's administrator broadcasts to it.
+    may_broadcast = await can_broadcast(db, user)
+
     # Connect the WebSocket
     await manager.connect(
         websocket,
         user["id"],
-        {"edition": edition, "username": user.get("username")}
+        {"edition": edition, "username": user.get("username"), "tenant_id": user.get("tenant_id")}
     )
     
     # Send welcome message
@@ -156,7 +175,7 @@ async def websocket_endpoint(
             
             try:
                 message = json.loads(data)
-                await handle_client_message(websocket, user, message)
+                await handle_client_message(websocket, user, message, may_broadcast=may_broadcast)
             except json.JSONDecodeError:
                 await websocket.send_text(json.dumps({
                     "type": "error",
@@ -177,7 +196,15 @@ async def websocket_endpoint(
         )
 
 
-async def handle_client_message(websocket: WebSocket, user: Dict, message: Dict):
+async def can_broadcast(db: AsyncSession, user: Dict) -> bool:
+    """A broadcast reaches everyone connected in the sender's tenant, so only that tenant's
+    administrator (or a superuser) may send one."""
+    from core.iam_access import is_tenant_admin
+
+    return await is_tenant_admin(db, user, user.get("tenant_id"))
+
+
+async def handle_client_message(websocket: WebSocket, user: Dict, message: Dict, may_broadcast: bool = False):
     """Handle messages received from the client."""
     msg_type = message.get("type")
     
@@ -201,15 +228,15 @@ async def handle_client_message(websocket: WebSocket, user: Dict, message: Dict)
         }))
     
     elif msg_type == "broadcast":
-        # Allow users to broadcast messages (with permission checks)
-        if user.get("role") in ["admin", "moderator"]:
+        # The tenant's administrator broadcasts to the tenant's own connections, never further.
+        if may_broadcast and user.get("tenant_id"):
             broadcast_msg = {
                 "type": "broadcast",
                 "from": user["id"],
                 "message": message.get("message", ""),
                 "timestamp": datetime.utcnow().isoformat()
             }
-            await manager.broadcast(json.dumps(broadcast_msg), exclude_user=user["id"])
+            await manager.send_to_tenant(json.dumps(broadcast_msg), user["tenant_id"], exclude_user=user["id"])
         else:
             await websocket.send_text(json.dumps({
                 "type": "error",

@@ -137,7 +137,7 @@ async def get_current_user(
             "email": current_user.get("email", "user@example.com"),
             "name": current_user.get("name", "Test User"),
             "edition": current_user.get("edition", "community"),
-            "roles": current_user.get("roles", ["user"]),
+            "roles": ["admin"] if current_user.get("is_superuser") else ["user"],
             "permissions": current_user.get("permissions", []),
             "trial_active": False,
             "trial_days_remaining": None,

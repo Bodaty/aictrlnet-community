@@ -6118,6 +6118,15 @@ async def _handle_get_role(
     }
 
 
+async def _require_role_admin(db: AsyncSession, user_id: str, tenant_id: str) -> None:
+    """Roles are the tenant's: only its administrator (or a superuser) creates, grants or revokes
+    them. The write:roles scope alone is not enough, since any member can mint a key with it."""
+    from core.iam_access import iam_caller_for_user
+
+    if not (await iam_caller_for_user(db, user_id, tenant_id)).sees_all:
+        raise ToolExecutionError("Only an administrator of this organization can manage its roles")
+
+
 async def _handle_create_role(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
@@ -6127,6 +6136,7 @@ async def _handle_create_role(
 
     role_id = str(uuid.uuid4())
     tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    await _require_role_admin(db, user_id, tenant_id)
     try:
         await db.execute(
             text(
@@ -6159,6 +6169,7 @@ async def _handle_grant_role(
     from core.tenant_context import get_current_tenant_id
 
     tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    await _require_role_admin(db, user_id, tenant_id)
     try:
         await db.execute(
             text(
@@ -6178,10 +6189,14 @@ async def _handle_revoke_role(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     from sqlalchemy import text
+    from core.tenant_context import get_current_tenant_id
+
+    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    await _require_role_admin(db, user_id, tenant_id)
     try:
         await db.execute(
-            text("DELETE FROM mcp_user_roles WHERE user_id = :u AND role_id = :r"),
-            {"u": arguments["user_id"], "r": arguments["role_id"]},
+            text("DELETE FROM mcp_user_roles WHERE user_id = :u AND role_id = :r AND tenant_id = :t"),
+            {"u": arguments["user_id"], "r": arguments["role_id"], "t": tenant_id},
         )
         await db.commit()
     except Exception as e:

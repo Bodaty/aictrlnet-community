@@ -71,6 +71,20 @@ async def _is_tenant_admin(db, user_id: Optional[str], tenant_id: Optional[str])
     return False
 
 
+async def is_tenant_admin(db, current_user: Any, tenant_id: Optional[str]) -> bool:
+    """True when ``current_user`` may administer ``tenant_id``: a platform superuser, or an
+    administrator of that tenant in an edition that has the role (Enterprise: ``tenant_users``).
+
+    Reads no role off the principal: ``User`` has none. ``current_user`` is a ``User`` row or the
+    dict the auth layer builds from one (``is_admin`` there is the superuser alias). Nobody but a
+    superuser administers the shared default tenant.
+    """
+    if get_safe_attr(current_user, "is_superuser", False) or get_safe_attr(current_user, "is_admin", False):
+        return True
+    user_id = _clean_id(get_safe_user_id(current_user) or get_safe_attr(current_user, "sub"))
+    return await _is_tenant_admin(db, user_id, str(tenant_id) if tenant_id else None)
+
+
 async def _caller(db, user_id: Optional[str], tenant_id: Optional[str], is_superuser: bool) -> IAMCaller:
     return IAMCaller(
         user_id=user_id,

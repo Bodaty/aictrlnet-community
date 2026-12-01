@@ -38,7 +38,8 @@ async def get_current_user_safe(
         'is_admin': get_safe_attr(current_user, 'is_superuser', False),
         'tenant_id': get_safe_attr(current_user, 'tenant_id', None) or get_current_tenant_id(),
         'edition': get_safe_attr(current_user, 'edition', 'community'),
-        'roles': get_safe_attr(current_user, 'roles', ['user']),
+        # User has no roles: a superuser shows as admin, as /users/me does.
+        'roles': ['admin'] if get_safe_attr(current_user, 'is_superuser', False) else ['user'],
         'permissions': get_safe_attr(current_user, 'permissions', [])
     }
 

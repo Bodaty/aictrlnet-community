@@ -17,7 +17,6 @@ from .control_plane import ControlPlaneService
 from .memory import MemoryService
 from .state import StateService
 from .validation import ValidationService
-from .rbac_basic import BasicRBACService as RBACService
 from .security_basic import BasicSecurityService as SecurityService
 from .basic_resource_pool import BasicResourcePoolService
 from .api_key_service import APIKeyService
@@ -33,7 +32,6 @@ __all__ = [
     "MemoryService",
     "StateService",
     "ValidationService",
-    "RBACService",
     "SecurityService",
     "BasicResourcePoolService",
     "APIKeyService",
