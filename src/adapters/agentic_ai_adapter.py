@@ -140,7 +140,10 @@ class AgenticAIAdapter(BaseAdapter):
             "input": request.parameters.get("input"),
             "context": request.parameters.get("context", {}),
             "tools": request.parameters.get("tools", []),
-            "max_iterations": request.parameters.get("max_iterations", self.max_iterations)
+            "max_iterations": request.parameters.get("max_iterations", self.max_iterations),
+            # The run's tenant (set by the run on the request context, never by the parameters):
+            # whose own model key a framework client may use.
+            "_tenant_id": (request.context or {}).get("tenant_id"),
         }
         
         # Execute the agent

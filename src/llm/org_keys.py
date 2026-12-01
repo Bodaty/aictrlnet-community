@@ -103,6 +103,26 @@ async def org_api_key(provider: Optional[str], tenant_id: Optional[str]) -> Opti
         return None
 
 
+async def resolve_client_key(provider: str, tenant_id: Optional[str], configured_key: Optional[str],
+                             model: Optional[str]):
+    """The key and model for a provider client built outside the LLM service, and who pays.
+
+    Returns ``(key, model, paid_by)``. A key configured for the client wins ("configured"), then the
+    tenant's own organisation key ("org"), each running the model asked for. Otherwise the key is
+    None (the client falls back to the platform's), the model is the one the platform's key may run
+    on this deployment, and ``paid_by`` is "platform"; raises PlatformModelRefused when that model
+    belongs to another provider.
+    """
+    if configured_key:
+        return configured_key, model, "configured"
+    key = await org_api_key(provider, tenant_id)
+    if key:
+        return key, model, "org"
+    from llm.tier_resolver import platform_model_for_adapter
+
+    return None, platform_model_for_adapter(model, normalize_provider(provider)), "platform"
+
+
 class OrgKeyCallFailed(RuntimeError):
     """A call on an organisation's own key failed. Names the provider, never the key, and carries
     no provider error text (a provider may echo the key back)."""

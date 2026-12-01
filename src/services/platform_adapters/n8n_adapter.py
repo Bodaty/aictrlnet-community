@@ -549,7 +549,7 @@ class N8nAdapter(BasePlatformAdapter):
                     "logs": []  # n8n doesn't return logs in test mode
                 }
                 
-        except httpx.TimeoutError:
+        except httpx.TimeoutException:
             raise Exception(f"Test execution timed out after {timeout} seconds")
         except Exception as e:
             raise Exception(f"Test execution failed: {str(e)}")
