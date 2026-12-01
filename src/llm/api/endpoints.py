@@ -353,11 +353,6 @@ async def get_model_provider_status(
                 "adapter_type": "google-gemini",
                 "local": False
             },
-            "gemini-2.5-flash": {
-                "provider": "Google Gemini",
-                "adapter_type": "google-gemini",
-                "local": False
-            },
             "gemini-1.5-pro": {
                 "provider": "Google Gemini",
                 "adapter_type": "google-gemini",
@@ -370,11 +365,6 @@ async def get_model_provider_status(
             },
             # Gemini models - via GCP Vertex AI
             "gemini-2.0-flash-vertex": {
-                "provider": "Google Vertex AI",
-                "adapter_type": "google-vertex-ai",
-                "local": False
-            },
-            "gemini-2.5-flash-vertex": {
                 "provider": "Google Vertex AI",
                 "adapter_type": "google-vertex-ai",
                 "local": False
@@ -476,6 +466,12 @@ async def get_model_provider_status(
                 "local": True
             },
         }
+        from llm import model_prices
+        for gemini in model_prices.GEMINI_MODELS:  # the Gemini models with a cited price
+            model_provider_map.setdefault(gemini, {"provider": "Google Gemini", "adapter_type": "google-gemini",
+                                                   "local": False})
+            model_provider_map.setdefault(f"{gemini}-vertex", {"provider": "Google Vertex AI",
+                                                               "adapter_type": "google-vertex-ai", "local": False})
 
         # Check if model exists in our map
         if model_name in model_provider_map:

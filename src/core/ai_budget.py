@@ -161,7 +161,8 @@ def call_cost_usd(adapter_id: str, request: Any, response: Any) -> float:
     - A local model (Ollama, vLLM, llama.cpp) costs nothing.
     - The adapter's own estimate (``response.cost``), when it gives one above 0.
     - Else the call's token counts: priced as the Claude adapter prices the model
-      for a Claude model, at the highest listed price for any other.
+      for a Claude model, from ``llm/model_prices`` for a Gemini model, at the highest
+      listed price for any other.
     - Else, with no token counts, tokens estimated from the request and response
       text at 3 characters each, at the highest listed price.
     """
@@ -184,11 +185,15 @@ def call_cost_usd(adapter_id: str, request: Any, response: Any) -> float:
     model = str(data.get("model") or (getattr(request, "parameters", None) or {}).get("model") or "")
 
     if in_tok or out_tok:
+        from llm import model_prices
+
         if model.startswith("claude"):
             from adapters.implementations.ai.claude_adapter import _price_for
             in_price, out_price = _price_for(model)
         else:
-            in_price, out_price = _MAX_PRICE
+            # a Gemini model's cited price, at the non-global rate (the higher one) since the
+            # call's endpoint isn't known here; any other model at the highest listed price
+            in_price, out_price = model_prices.price_per_million(model) or _MAX_PRICE
         return (in_tok * in_price + out_tok * out_price) / 1_000_000
 
     sent = json.dumps(getattr(request, "parameters", None) or {}, default=str)

@@ -5,6 +5,7 @@ import os
 import httpx
 
 from llm.ollama_options import with_request_options
+from llm import model_prices
 from typing import List, Dict, Any, Optional, Tuple, Union
 from datetime import datetime
 
@@ -112,16 +113,15 @@ class LLMGenerationEngine:
             "gpt-4": 0.03,
             "gpt-4-turbo": 0.01,
             
-            # Gemini models (Direct API pricing - same as Vertex)
+            # Gemini models (Direct API pricing - same as Vertex). Models in llm/model_prices
+            # are priced from there (see _rate_per_1k).
             "gemini-2.0-flash": 0.000035,   # $0.035 per 1M tokens
-            "gemini-2.5-flash": 0.000035,   # $0.035 per 1M tokens
             "gemini-1.5-pro": 0.00125,       # $1.25 per 1M tokens (input)
             "gemini-pro": 0.00025,
             "gemini-ultra": 0.007,
 
             # Gemini via Vertex AI (same pricing)
             "gemini-2.0-flash-vertex": 0.000035,
-            "gemini-2.5-flash-vertex": 0.000035,
             "gemini-1.5-pro-vertex": 0.00125,
             
             # Cohere models
@@ -1372,13 +1372,11 @@ Return ONLY the JSON array, no other text or explanation."""
 
             # Google Gemini models (Direct API via Google AI Studio)
             ("gemini-2.0-flash", ModelProvider.GEMINI),
-            ("gemini-2.5-flash", ModelProvider.GEMINI),
             ("gemini-1.5-pro", ModelProvider.GEMINI),
             ("gemini-pro", ModelProvider.GEMINI),
 
             # Google Gemini models (via GCP Vertex AI)
             ("gemini-2.0-flash-vertex", ModelProvider.VERTEX_AI),
-            ("gemini-2.5-flash-vertex", ModelProvider.VERTEX_AI),
             ("gemini-1.5-pro-vertex", ModelProvider.VERTEX_AI),
 
             # Cohere models
@@ -1395,6 +1393,9 @@ Return ONLY the JSON array, no other text or explanation."""
             ("qwen-max", ModelProvider.DASHSCOPE),
             ("qwen-long", ModelProvider.DASHSCOPE),
         ]
+        # The Gemini models with a cited price, direct and on Vertex
+        for gemini in model_prices.GEMINI_MODELS:
+            api_models += [(gemini, ModelProvider.GEMINI), (f"{gemini}-vertex", ModelProvider.VERTEX_AI)]
 
         for model_name, provider in api_models:
             if not self._phi_allows(provider.value):
@@ -1404,7 +1405,7 @@ Return ONLY the JSON array, no other text or explanation."""
                     name=model_name,
                     provider=provider,
                     tier=classify_model_tier(model_name),
-                    cost_per_1k_tokens=self.pricing.get(model_name, 0.0),
+                    cost_per_1k_tokens=self._rate_per_1k(model_name),
                     supports_streaming=True,
                     supports_json_mode=provider in [ModelProvider.OPENAI, ModelProvider.ANTHROPIC, ModelProvider.DEEPSEEK, ModelProvider.DASHSCOPE, ModelProvider.VLLM],
                     description=f"{provider.value} model: {model_name}",
@@ -1419,7 +1420,7 @@ Return ONLY the JSON array, no other text or explanation."""
         estimated_tokens = len(prompt) // 4 + 500  # Input + expected output
         
         provider = get_provider_from_model(model)
-        cost_per_1k = self.pricing.get(model, 0.0)
+        cost_per_1k = self._rate_per_1k(model)
         estimated_cost = (estimated_tokens / 1000) * cost_per_1k
         
         return CostEstimate(
@@ -1611,5 +1612,12 @@ Return ONLY the JSON array, no other text or explanation."""
     
     def _calculate_cost(self, model: str, tokens: int) -> float:
         """Calculate cost for token usage."""
-        rate = self.pricing.get(model, 0.0)
-        return (tokens / 1000) * rate
+        return (tokens / 1000) * self._rate_per_1k(model)
+
+    def _rate_per_1k(self, model: str) -> float:
+        """USD per 1K tokens. A model in llm/model_prices is priced at its output rate, since
+        the response carries only a total; any other from this engine's own table."""
+        cited = model_prices.price_per_million(model)
+        if cited is not None:
+            return cited[1] / 1000
+        return self.pricing.get(model, 0.0)
