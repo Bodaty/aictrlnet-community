@@ -301,17 +301,41 @@ async def whatsapp_verify(request: Request):
 async def _lookup_channel_link(
     db: AsyncSession, channel_type: str, sender_id: str
 ) -> Optional[ChannelLink]:
-    """Find an active ChannelLink for the given channel identity."""
-    result = await db.execute(
-        select(ChannelLink).filter(
-            and_(
-                ChannelLink.channel_type == channel_type,
-                ChannelLink.channel_user_id == sender_id,
-                ChannelLink.is_active == True,
+    """Find an active ChannelLink for the given channel identity, in any tenant.
+
+    The webhook is unauthenticated, so its session is the default tenant's, and row-level
+    security would hide every other tenant's links from it. A channel identity is unique
+    across tenants, so the lookup runs on an admin session; `db` is not used.
+    """
+    async with get_session_maker()() as admin:
+        admin.info["is_admin"] = True
+        result = await admin.execute(
+            select(ChannelLink).filter(
+                and_(
+                    ChannelLink.channel_type == channel_type,
+                    ChannelLink.channel_user_id == sender_id,
+                    ChannelLink.is_active == True,
+                )
             )
         )
-    )
-    return result.scalar_one_or_none()
+        return result.scalar_one_or_none()
+
+
+async def _link_code_tenant(code_str: str, channel_type: str) -> Optional[str]:
+    """The tenant of the usable linking code with this value (None if none, or several)."""
+    async with get_session_maker()() as admin:
+        admin.info["is_admin"] = True
+        tenants = set((await admin.execute(
+            select(ChannelLinkCode.tenant_id).filter(
+                and_(
+                    ChannelLinkCode.code == code_str,
+                    ChannelLinkCode.channel_type == channel_type,
+                    ChannelLinkCode.used == False,
+                    ChannelLinkCode.expires_at > datetime.utcnow(),
+                )
+            )
+        )).scalars())
+    return next(iter(tenants)) if len(tenants) == 1 else None
 
 
 async def _handle_link_command(
@@ -334,6 +358,15 @@ async def _handle_link_command(
         "channel_link", f"{channel_type}:{sender_id}", limit=8, window_seconds=900,
         detail="Too many linking attempts. Please wait and generate a fresh code.",
     )
+
+    # The code's tenant, read on an admin session: the request has none yet, and row-level
+    # security would hide every other tenant's codes. The rest runs as that tenant, so the
+    # code is updated and the link written there.
+    code_tenant = await _link_code_tenant(code_str, channel_type)
+    if code_tenant is not None:
+        from core.tenant_binding import bind_request_tenant
+
+        await bind_request_tenant(db, code_tenant)
 
     # Look up the code
     result = await db.execute(

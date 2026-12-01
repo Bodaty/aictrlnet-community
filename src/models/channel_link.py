@@ -12,7 +12,7 @@ account.  The flow:
 
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, DateTime, Boolean, ForeignKey, UniqueConstraint
+from sqlalchemy import FetchedValue, Column, String, DateTime, Boolean, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -27,6 +27,7 @@ class ChannelLink(Base):
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String, FetchedValue(), nullable=False)
 
     # The AICtrlNet user this channel identity belongs to
     user_id = Column(String(36), ForeignKey("users.id"), nullable=False, index=True)
@@ -52,6 +53,7 @@ class ChannelLinkCode(Base):
     __tablename__ = "channel_link_codes"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String, FetchedValue(), nullable=False)
 
     user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
     code = Column(String(6), nullable=False, index=True)  # 6-digit code
