@@ -30,7 +30,8 @@ from schemas.runtime_gateway_basic import (
     RuntimeListResponse,
     EvaluationListResponse,
 )
-from services.runtime_audit_service import RuntimeAuditService
+from core.authz import require_tenant
+from services.runtime_audit_service import RuntimeAuditService, runtime_ids_of_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -188,12 +189,9 @@ async def list_instances(
     db: AsyncSession = Depends(get_db),
     current_user: Dict[str, Any] = Depends(get_current_user_safe),
 ):
-    """List registered runtime instances."""
-    org_id = current_user.get("organization_id") or getattr(
-        current_user, "organization_id", None
-    )
+    """List the caller's tenant's registered runtime instances."""
     service = RuntimeAuditService(db)
-    return await service.list_instances(organization_id=org_id)
+    return await service.list_instances(tenant_id=require_tenant(current_user))
 
 
 @router.delete(
@@ -210,8 +208,12 @@ async def deregister_runtime(
     Sets the instance status to ``deregistered``. The instance's API key
     will no longer be accepted for evaluate/report/heartbeat calls.
     """
+    # Another tenant's runtime is "not found", so its existence doesn't leak.
     result = await db.execute(
-        select(RuntimeInstance).where(RuntimeInstance.id == instance_id)
+        select(RuntimeInstance).where(
+            RuntimeInstance.id == instance_id,
+            RuntimeInstance.id.in_(runtime_ids_of_tenant(require_tenant(current_user))),
+        )
     )
     instance = result.scalar_one_or_none()
     if instance is None:
@@ -243,4 +245,5 @@ async def list_evaluations(
         decision=decision,
         limit=limit,
         offset=offset,
+        tenant_id=require_tenant(current_user),
     )

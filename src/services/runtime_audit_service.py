@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select, update, func
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.runtime_gateway import (
@@ -42,6 +42,25 @@ logger = logging.getLogger(__name__)
 HEARTBEAT_TIMEOUT_SECONDS = int(
     os.environ.get("RUNTIME_HEARTBEAT_TIMEOUT_SECONDS", "300")
 )
+
+
+def runtime_ids_of_tenant(tenant_id: str, runtime_model=RuntimeInstance):
+    """The ids of a tenant's runtimes; runtime_instances has no tenant column of its own.
+
+    A runtime registered by a user belongs to that user's tenant. One the platform makes
+    for a tenant with no user (the voice agent's, ``voice-agent-<tenant>``) belongs to the
+    tenant in its organization_id.
+    """
+    from models.user import User
+
+    return (
+        select(runtime_model.id)
+        .outerjoin(User, User.id == runtime_model.user_id)
+        .where(or_(
+            User.tenant_id == tenant_id,
+            and_(runtime_model.user_id.is_(None), runtime_model.organization_id == tenant_id),
+        ))
+    )
 
 
 def _hash_api_key(raw_key: str) -> str:
@@ -260,7 +279,7 @@ class RuntimeAuditService:
     # ── Queries ──────────────────────────────────────────────────────────
 
     async def list_instances(
-        self, organization_id: Optional[str] = None
+        self, organization_id: Optional[str] = None, tenant_id: Optional[str] = None
     ) -> RuntimeListResponse:
         """List registered runtime instances."""
         # Check for stale runtimes
@@ -277,6 +296,8 @@ class RuntimeAuditService:
         query = select(RuntimeInstance)
         if organization_id:
             query = query.where(RuntimeInstance.organization_id == organization_id)
+        if tenant_id:
+            query = query.where(RuntimeInstance.id.in_(runtime_ids_of_tenant(tenant_id)))
         query = query.order_by(RuntimeInstance.created_at.desc())
         result = await self.db.execute(query)
         instances = result.scalars().all()
@@ -311,9 +332,14 @@ class RuntimeAuditService:
         decision: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
+        tenant_id: Optional[str] = None,
     ) -> EvaluationListResponse:
         """Query action evaluations."""
         query = select(ActionEvaluation)
+        if tenant_id:
+            query = query.where(
+                ActionEvaluation.runtime_instance_id.in_(runtime_ids_of_tenant(tenant_id))
+            )
         if runtime_instance_id:
             query = query.where(ActionEvaluation.runtime_instance_id == runtime_instance_id)
         if decision:

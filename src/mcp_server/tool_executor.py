@@ -4342,8 +4342,11 @@ async def _handle_list_fleet_agents(
     except Exception:
         return _enterprise_pending("fleet_management")
 
+    from core.database import session_tenant
+
     svc = FleetService(db)
     result = await svc.list_fleet_runtimes(
+        tenant_id=session_tenant(db),
         status=arguments.get("status"),
         limit=min(int(arguments.get("limit", 100)), 500),
         offset=int(arguments.get("offset", 0)),
