@@ -1318,6 +1318,49 @@ async def test_db_purge_blanks_the_sender_hash_and_prunes_old_sender_counts(live
 
 
 @pytest.mark.asyncio
+async def test_db_purge_clears_an_email_submissions_dedupe_key(live):
+    """The email dedupe key hashes the sender's address with the email's Message-ID, so whoever
+    holds the email could recompute it: the purge clears it, as it blanks the sender hash."""
+    r = await public_entry.submit(live.slug, channel="email", text="pay $2 now", image=None,
+                                  sender_key="someone@example.test", share_opt_in=False,
+                                  source_message_id="<m-1@example.test>", subject="s")
+    assert r.status != "busy"
+    [row] = await _submissions(live)
+    assert row.channel == "email" and row.source_message_hash
+
+    assert await public_entry.purge_public_content(now=datetime.now(timezone.utc) + timedelta(hours=25)) == 1
+
+    [row] = await _submissions(live)
+    assert row.status == "purged" and row.source_message_hash is None and row.sender_hash == ""
+
+
+@pytest.mark.asyncio
+async def test_db_purge_drops_what_to_do_and_keeps_the_verdict_and_votes(live):
+    """What a person was told to do is not kept past the purge (a workflow may write it from
+    the message); the verdict, headline, consensus, reasons and votes are."""
+    await public_entry.submit(live.slug, channel="web", text="pay $2 now", image=None,
+                              sender_key="203.0.113.7", share_opt_in=False)
+    [row] = await _submissions(live)
+    votes = {"m1": {"option": "scam", "confidence": 0.9, "reasons": ["urgent payment"]},
+             "m2": {"option": "scam", "confidence": 0.8, "reasons": []}}
+    await public_entry.record_result(live.tenant_id, str(row.id), verdict="Looks like a scam", consensus=1.0,
+                                     what_to_do="Call Sam back before you pay.", votes=votes,
+                                     decision_option="scam", headline="Likely a scam")
+    [row] = await _submissions(live)
+    before = dict(row.result)
+    assert before["what_to_do"] == "Call Sam back before you pay."
+
+    assert await public_entry.purge_public_content(now=datetime.now(timezone.utc) + timedelta(hours=25)) == 1
+
+    [row] = await _submissions(live)
+    assert row.status == "purged"
+    assert "what_to_do" not in row.result
+    assert row.result == {k: v for k, v in before.items() if k != "what_to_do"}
+    assert row.result["votes"] == {"m1": {"option": "scam", "confidence": 0.9},
+                                   "m2": {"option": "scam", "confidence": 0.8}}
+
+
+@pytest.mark.asyncio
 async def test_db_purge_clears_run_metadata_checkpoints_and_an_unlinked_run(live):
     """The run's metadata and its checkpoints' descriptions are content too; and a run whose
     submission was never linked to it (the process died between creating the run and linking

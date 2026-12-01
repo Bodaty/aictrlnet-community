@@ -44,7 +44,8 @@ from decimal import Decimal
 from email.utils import getaddresses
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
-from sqlalchemy import and_, delete, not_, null, or_, select, update
+from sqlalchemy import JSON, Text, and_, cast, delete, literal, not_, null, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 
 from core import ai_budget, daily_counters
@@ -953,12 +954,15 @@ async def _purge_one(row: Any) -> None:
             await hook(str(execution_id))
     kept = {"was_scam": row.feedback.get("was_scam")} if isinstance(row.feedback, dict) else None
     async with _admin_session() as db:
-        # The salted sender hash goes too: nothing on the row ties it to a sender after purge.
+        # Nothing on the row ties it to a sender after purge: the salted sender hash goes, and so
+        # does the email dedupe key (the sender's address with the Message-ID). The kept result
+        # loses what the person was told to do, which a workflow may have written from the message.
         await db.execute(
             update(PublicSubmission)
             .where(PublicSubmission.id == row.id, PublicSubmission.status != "purged")
             .values(status="purged", feedback=kept if kept is not None else null(), staged_file_id=None,
-                    content_key=None, sender_hash=""))
+                    content_key=None, sender_hash="", source_message_hash=None,
+                    result=cast(cast(PublicSubmission.result, JSONB).op("-")(literal("what_to_do", Text)), JSON)))
         await db.commit()
 
 
