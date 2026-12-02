@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from typing import Any, Dict, List, Optional, AsyncGenerator
+from typing import Any, Dict, List, Optional, AsyncGenerator, Tuple
 import httpx
 import json
 from datetime import datetime
@@ -15,6 +15,7 @@ from adapters.models import (
 )
 from adapters.tool_calling import ToolCallingMixin, ToolCallingRequest, ToolCallingResponse
 from events.event_bus import event_bus
+from llm import model_prices
 from llm.tier_resolver import PROVIDER_DEFAULT_MODELS
 
 
@@ -25,7 +26,22 @@ logger = logging.getLogger(__name__)
 # `web_search` tool. The Chat Completions search models are retired:
 # `gpt-4o-search-preview` returned HTTP 404 "deprecated" on every combo of both
 # scheduled GEO legs on 2026-09-01 while the workflow still reported completed.
-OPENAI_ANSWER_MODEL_DEFAULT = PROVIDER_DEFAULT_MODELS["openai"]
+# Since 1 Dec 2026 (Bobby, cost first) the GEO engine runs its own model, read with its price
+# from llm/model_prices.GEO_ENGINES, not the adapter-wide default.
+OPENAI_GEO_ANSWER_MODEL = model_prices.GEO_ENGINES["openai"].model
+
+
+def _geo_answer_cost(result: Dict[str, Any], model: str) -> Tuple[float, int]:
+    """A GEO answer call's cost (tokens plus web search calls) at the engine's cited prices, and
+    how many searches it ran; 0.0 for a model the GEO table doesn't price."""
+    searches = sum(1 for item in (result.get("output") or []) if isinstance(item, dict)
+                   and item.get("type") == "web_search_call")
+    usage = result.get("usage") or {}
+    engine = model_prices.GEO_ENGINES["openai"]
+    if not (result.get("model") or model or "").startswith(engine.model):
+        return 0.0, searches
+    return model_prices.estimate_geo_call_usd("openai", usage.get("input_tokens") or 0,
+                                              usage.get("output_tokens") or 0, searches), searches
 
 
 class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
@@ -182,7 +198,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                 category="answer_engine",
                 parameters={
                     "query": {"type": "string", "description": "The question to answer"},
-                    "model": {"type": "string", "default": OPENAI_ANSWER_MODEL_DEFAULT},
+                    "model": {"type": "string", "default": OPENAI_GEO_ANSWER_MODEL},
                     "max_tokens": {"type": "integer", "description": "Maps to Responses max_output_tokens"},
                     "search_context_size": {"type": "string", "enum": ["low", "medium", "high"]},
                     "reasoning_effort": {"type": "string", "enum": ["low", "medium", "high"], "default": "low"},
@@ -268,7 +284,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
         # Validate request
         self.validate_request(request)
         if self._platform_credentials and request.capability in self._PLATFORM_LIMITED_CAPABILITIES:
-            requested = request.parameters.get("model") or (OPENAI_ANSWER_MODEL_DEFAULT if request.capability == "answer" else None)
+            requested = request.parameters.get("model") or (OPENAI_GEO_ANSWER_MODEL if request.capability == "answer" else None)
             if requested:
                 request.parameters["model"] = self._platform_model(requested)
         
@@ -310,7 +326,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                 duration_ms=(datetime.utcnow() - start_time).total_seconds() * 1000,
             )
 
-        model = params.get("model") or OPENAI_ANSWER_MODEL_DEFAULT
+        model = params.get("model") or OPENAI_GEO_ANSWER_MODEL
         tool: Dict[str, Any] = {"type": "web_search"}
         if params.get("search_context_size") in ("low", "medium", "high"):
             tool["search_context_size"] = params["search_context_size"]
@@ -358,6 +374,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                             search_results.append({"title": ann.get("title"), "url": url})
             content = "".join(content_parts)
             usage = result.get("usage") or {}
+            cost, searches = _geo_answer_cost(result, model)
             duration_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
 
             # Never hand GEO an empty answer as a success: compute-facts would score
@@ -371,14 +388,14 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                     request_id=request.id, capability=request.capability, status="error",
                     error=f"OpenAI response {status}: {reason} (model {result.get('model') or model})",
                     error_code="RESPONSE_INCOMPLETE", duration_ms=duration_ms,
-                    tokens_used=usage.get("total_tokens"),
+                    tokens_used=usage.get("total_tokens"), cost=cost,
                 )
             if not content.strip():
                 return AdapterResponse(
                     request_id=request.id, capability=request.capability, status="error",
                     error=f"OpenAI returned no message text (model {result.get('model') or model})",
                     error_code="EMPTY_ANSWER", duration_ms=duration_ms,
-                    tokens_used=usage.get("total_tokens"),
+                    tokens_used=usage.get("total_tokens"), cost=cost,
                 )
 
             return AdapterResponse(
@@ -389,9 +406,10 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                     "search_results": search_results,
                     "model": result.get("model") or model,
                     "usage": usage,
+                    "search_queries": searches,
                 },
                 duration_ms=duration_ms,
-                cost=0.0, tokens_used=usage.get("total_tokens"),
+                cost=cost, tokens_used=usage.get("total_tokens"),
                 metadata={"openai_id": result.get("id")},
             )
         except httpx.HTTPStatusError as e:

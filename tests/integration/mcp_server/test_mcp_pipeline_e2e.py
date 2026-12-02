@@ -356,7 +356,7 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
 
     # Stub the two services the handler reaches for
     class _StubResearch:
-        async def research_api(self, api_name, documentation_url=None, user_context=None):
+        async def research_api(self, api_name, documentation_url=None, user_context=None, tenant_id=None):
             return {
                 "api_name": api_name,
                 "base_url": "https://api.example.com",
@@ -383,7 +383,7 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
     import types
 
     mod_research = types.ModuleType("aictrlnet_business.services.api_research_service")
-    mod_research.APIResearchService = lambda: _StubResearch()
+    mod_research.APIResearchService = lambda llm_service=None: _StubResearch()
     monkeypatch.setitem(sys.modules,
                         "aictrlnet_business.services.api_research_service",
                         mod_research)

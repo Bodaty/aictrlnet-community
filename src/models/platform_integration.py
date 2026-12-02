@@ -1,8 +1,11 @@
 """Platform Integration models for Community Edition"""
-from sqlalchemy import Column, String, Integer, JSON, Text, DateTime, Boolean, Enum as SQLEnum, ForeignKey
+from sqlalchemy import Column, String, Integer, JSON, Text, DateTime, Boolean, Enum as SQLEnum, ForeignKey, \
+    Numeric, CheckConstraint, Index, text
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 import enum
+import uuid
 
 from .base import Base
 
@@ -223,3 +226,28 @@ class PlatformWebhookDelivery(Base):
     
     def __repr__(self):
         return f"<PlatformWebhookDelivery {self.id}: {self.event_type} - {self.status}>"
+
+
+class PlatformBudgetAlert(Base):
+    """A user's budget alert on external automation-platform spend, in their tenant (forced RLS).
+
+    One active alert per user; saving again replaces it. Evaluated on request only."""
+    __tablename__ = "platform_budget_alerts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String(36), nullable=False)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    monthly_limit = Column(Numeric(12, 2), nullable=False)
+    daily_limit = Column(Numeric(12, 2))
+    alert_thresholds = Column(JSON, nullable=False, default=lambda: [0.5, 0.8, 0.95])
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        CheckConstraint("monthly_limit > 0", name="ck_platform_budget_alerts_monthly_positive"),
+        CheckConstraint("daily_limit IS NULL OR daily_limit > 0", name="ck_platform_budget_alerts_daily_positive"),
+        Index("uq_platform_budget_alerts_active_user", "tenant_id", "user_id", unique=True,
+              postgresql_where=text("is_active")),
+    )

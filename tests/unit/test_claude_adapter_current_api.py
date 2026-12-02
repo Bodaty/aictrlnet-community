@@ -118,10 +118,11 @@ async def test_auto_and_none_are_unchanged(adapter, tool_choice, expected):
     assert system == "Be brief."
 
 
-def test_the_default_anthropic_model_is_the_current_opus():
+def test_the_default_anthropic_model_is_sonnet_5_5():
+    """Lowered from claude-opus-5-5 by Bobby on 1 Dec 2026 (cost)."""
     from llm.tier_resolver import PROVIDER_DEFAULT_MODELS
 
-    assert PROVIDER_DEFAULT_MODELS["anthropic"] == "claude-opus-5-5"
+    assert PROVIDER_DEFAULT_MODELS["anthropic"] == "claude-sonnet-5-5"
 
 
 @pytest.mark.parametrize("model,cost", [
@@ -140,11 +141,12 @@ async def test_the_health_check_asks_a_model_that_is_still_served(adapter):
 
 
 async def test_the_geo_answer_capability_stays_on_its_measured_model_and_search_tool(adapter):
-    """GEO measurements are a series: their model moves only by a deliberate, recorded switch."""
+    """GEO measurements are a series: their model moves only by a deliberate, recorded switch
+    (claude-opus-4-8 until 1 Dec 2026, then claude-sonnet-5-5 by Bobby's decision)."""
     await adapter.execute(AdapterRequest(capability="answer", parameters={"query": "what is brandx"}))
     body = adapter.sent[-1]
-    assert body["model"] == "claude-opus-4-8"
+    assert body["model"] == "claude-sonnet-5-5"
     assert body["tools"] == [{"type": "web_search_20250305", "name": "web_search"}]
     assert not SAMPLING & set(body)
     answer = next(c for c in adapter.get_capabilities() if c.name == "answer")
-    assert answer.parameters["model"]["default"] == "claude-opus-4-8"
+    assert answer.parameters["model"]["default"] == "claude-sonnet-5-5"

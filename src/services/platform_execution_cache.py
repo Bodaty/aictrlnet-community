@@ -190,7 +190,7 @@ class PlatformExecutionCache:
         success = await self.cache.set(
             cache_key,
             cache_data,
-            ttl=config.get("ttl", 3600)
+            expire=config.get("ttl", 3600)
         )
         
         if success:

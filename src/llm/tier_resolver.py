@@ -155,8 +155,9 @@ PROVIDER_TO_ADAPTER = {
 # A cloud provider's own default model: what a step routed to that provider runs
 # when neither the step nor the org names a model. The adapters use the same values.
 PROVIDER_DEFAULT_MODELS = {
-    "anthropic": "claude-opus-5-5",
-    "openai": "gpt-5.6",
+    # Bobby, 1 Dec 2026: the cheaper current models; prices in llm/model_prices.PROVIDER_PRICES.
+    "anthropic": "claude-sonnet-5-5",
+    "openai": "gpt-6.1-terra",
     "deepseek": "deepseek-chat",
 }
 

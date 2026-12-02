@@ -35,7 +35,7 @@ class _Recording(BaseAdapter):
 
 
 @pytest.fixture
-def run(monkeypatch, loop_local_app_sessions):
+def run(monkeypatch, loop_local_app_sessions, ai_step_out_of_trial):
     monkeypatch.delenv("LLM_SCRIPTED_MODE", raising=False)
     adapter_registry.register_adapter_class("effort_recording", _Recording, AdapterCategory.AI)
 

@@ -35,7 +35,7 @@ class _JsonAdapter(BaseAdapter):
 
 
 @pytest.fixture
-def node_with(monkeypatch, loop_local_app_sessions):
+def node_with(monkeypatch, loop_local_app_sessions, ai_step_out_of_trial):
     monkeypatch.delenv("LLM_SCRIPTED_MODE", raising=False)
     adapter_registry.register_adapter_class("json_output_key", _JsonAdapter, AdapterCategory.AI)
 
@@ -72,3 +72,34 @@ async def test_without_output_key_the_output_is_unchanged(node_with):
 async def test_a_blank_output_key_is_ignored(node_with):
     out = await node_with(output_key="  ").execute({}, {})
     assert "parsed_output" in out and "  " not in out
+
+
+class _ClaudeStandIn(_JsonAdapter):
+    calls = 0
+
+    async def execute(self, request):
+        type(self).calls += 1
+        return AdapterResponse(request_id=request.id, capability=request.capability, status="success",
+                               data={"text": "the stand-in answered", "model": "c"}, duration_ms=0.0)
+
+
+@pytest.fixture
+def claude_registered_first():
+    """A 'claude' adapter class in the registry before the step runs, as an earlier test on the
+    same worker leaves it. On 29 Nov the step's trial check swapped every AI-step test's adapter
+    for it, on a gate stack whose default tenant reads as trial."""
+    before = adapter_registry._adapter_classes.get("claude")
+    _ClaudeStandIn.calls = 0
+    adapter_registry.register_adapter_class("claude", _ClaudeStandIn, AdapterCategory.AI)
+    yield
+    if before is None:
+        adapter_registry._adapter_classes.pop("claude", None)
+    else:
+        adapter_registry._adapter_classes["claude"] = before
+
+
+@pytest.mark.asyncio
+async def test_a_claude_adapter_registered_by_another_test_does_not_take_the_step(claude_registered_first, node_with):
+    out = await node_with().execute({}, {})
+    assert _ClaudeStandIn.calls == 0
+    assert out["parsed_output"] == ANSWER

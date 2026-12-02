@@ -759,13 +759,21 @@ async def test_purge_hook_failure_stops_before_marking_purged(monkeypatch):
     async def runs(r):
         return [r.execution_id]
 
+    stopped = []
+
+    async def stop(run_ids):  # stopping the runs is its own step (test_db_purge_holds_against_a_run_still_writing)
+        stopped.extend(run_ids)
+        return False
+
     monkeypatch.setattr(public_entry, "_submission_runs", runs)
+    monkeypatch.setattr(public_entry, "_stop_runs", stop)
     monkeypatch.setattr(public_entry, "_clear_run_content", cleared)
     monkeypatch.setattr(file_staging, "delete_staged_file", deleted)
     monkeypatch.setattr(public_entry, "_admin_session", lambda: _Recorder())
     monkeypatch.setattr(public_entry, "_purge_hooks", [failing_hook])
     with pytest.raises(RuntimeError):
         await public_entry._purge_one(row)
+    assert stopped == [row.execution_id]
     assert marked == []
 
 
@@ -1196,16 +1204,14 @@ async def test_db_result_of_a_failed_run_is_failed(live):
 
 @pytest.mark.asyncio
 async def test_db_purge_keeps_verdict_and_votes_drops_content(live):
-    from sqlalchemy import update
-
     await live.set_settings(public_entry_share_retention_days=90)
 
     from models.workflow_execution import NodeExecution
 
     r = await public_entry.submit(live.slug, channel="web", text="secret scam text", image=None,
                                   sender_key="203.0.113.7", share_opt_in=False)
-    kept = await public_entry.submit(live.slug, channel="web", text="share me", image=None,
-                                     sender_key="203.0.113.5", share_opt_in=True)
+    await public_entry.submit(live.slug, channel="web", text="share me", image=None,
+                              sender_key="203.0.113.5", share_opt_in=True)
     rows = {s.share_opt_in: s for s in await _submissions(live)}
     row = rows[False]
     async with live.maker() as db:
@@ -1233,7 +1239,9 @@ async def test_db_purge_keeps_verdict_and_votes_drops_content(live):
     after = {s.share_opt_in: s for s in await _submissions(live)}
     assert after[False].status == "purged"
     assert after[False].result["votes"] == {"m": {"option": "scam", "confidence": 0.9}}
-    assert after[False].result["reasons"] == ["urgent"]
+    assert after[False].result["verdict"] == "Looks like a scam"
+    # The AI's reasons and what the person was told to do go with the purge (Bobby, 1 Dec 2026).
+    assert "reasons" not in after[False].result and "what_to_do" not in after[False].result
     assert after[False].feedback == {"was_scam": True}
     assert after[True].status == "pending"
     execution = await _execution(live, row.execution_id)
@@ -1335,9 +1343,10 @@ async def test_db_purge_clears_an_email_submissions_dedupe_key(live):
 
 
 @pytest.mark.asyncio
-async def test_db_purge_drops_what_to_do_and_keeps_the_verdict_and_votes(live):
-    """What a person was told to do is not kept past the purge (a workflow may write it from
-    the message); the verdict, headline, consensus, reasons and votes are."""
+async def test_db_purge_drops_what_to_do_and_the_reasons_and_keeps_the_verdict_and_votes(live):
+    """What a person was told to do, and the AI's reasons, are not kept past the purge: a workflow
+    or a model writes them from the message (Bobby, 1 Dec 2026). The verdict, headline,
+    consensus and each vote's option and confidence are."""
     await public_entry.submit(live.slug, channel="web", text="pay $2 now", image=None,
                               sender_key="203.0.113.7", share_opt_in=False)
     [row] = await _submissions(live)
@@ -1349,15 +1358,69 @@ async def test_db_purge_drops_what_to_do_and_keeps_the_verdict_and_votes(live):
     [row] = await _submissions(live)
     before = dict(row.result)
     assert before["what_to_do"] == "Call Sam back before you pay."
+    assert before["reasons"] == ["urgent payment"]
 
     assert await public_entry.purge_public_content(now=datetime.now(timezone.utc) + timedelta(hours=25)) == 1
 
     [row] = await _submissions(live)
     assert row.status == "purged"
-    assert "what_to_do" not in row.result
-    assert row.result == {k: v for k, v in before.items() if k != "what_to_do"}
+    assert "what_to_do" not in row.result and "reasons" not in row.result
+    assert row.result == {k: v for k, v in before.items() if k not in ("what_to_do", "reasons")}
     assert row.result["votes"] == {"m1": {"option": "scam", "confidence": 0.9},
                                    "m2": {"option": "scam", "confidence": 0.8}}
+
+
+@pytest.mark.asyncio
+async def test_db_purge_holds_against_a_run_still_writing(live):
+    """A run that is still running when its submission is purged can write after the purge: its
+    final write (workflow_execution._write_final_status) and a step already in flight
+    (nodes/executor._persist_node_execution_status) would put the message's content back. The
+    purge cancels the run, so its final write is refused, clears it, and leaves the submission
+    due; the next purge clears whatever the in-flight step wrote and only then marks it purged."""
+    from sqlalchemy import update
+
+    from models.workflow_execution import NodeExecution, WorkflowExecution, WorkflowExecutionStatus
+    from services.workflow_execution import final_status_update_statement
+
+    await public_entry.submit(live.slug, channel="web", text="pay $2 now", image=None,
+                              sender_key="203.0.113.7", share_opt_in=False)
+    [row] = await _submissions(live)
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        await db.execute(update(WorkflowExecution).where(WorkflowExecution.id == row.execution_id)
+                         .values(status=WorkflowExecutionStatus.RUNNING))
+        db.add(NodeExecution(execution_id=row.execution_id, node_id="ask-end", node_type="end",
+                             inputs={"message": "pay $2 now"}))
+        await db.commit()
+    await public_entry.record_result(live.tenant_id, str(row.id), verdict="Looks like a scam", consensus=1.0,
+                                     what_to_do="Don't pay.", headline="Likely a scam", decision_option="scam",
+                                     votes={"m": {"option": "scam", "confidence": 0.9, "reasons": ["urgent"]}})
+    later = datetime.now(timezone.utc) + timedelta(hours=25)
+
+    assert await public_entry.purge_public_content(now=later) == 0
+    [row] = await _submissions(live)
+    assert row.status == "done"
+    assert "reasons" not in row.result and "what_to_do" not in row.result
+    execution = await _execution(live, row.execution_id)
+    assert execution.status == WorkflowExecutionStatus.CANCELLED and execution.input_data is None
+
+    # What the run would write after the purge: its final write is refused, and the step that
+    # was in flight lands its output.
+    async with live.maker() as db:
+        db.info["is_admin"] = True
+        late = await db.execute(final_status_update_statement(
+            row.execution_id, {"status": WorkflowExecutionStatus.COMPLETED, "output_data": {"reasons": ["urgent"]}}))
+        assert late.rowcount == 0
+        await db.execute(update(NodeExecution).where(NodeExecution.execution_id == row.execution_id)
+                         .values(outputs={"reasons": ["urgent"]}))
+        await db.commit()
+
+    assert await public_entry.purge_public_content(now=later) == 1
+    [row] = await _submissions(live)
+    assert row.status == "purged"
+    execution = await _execution(live, row.execution_id)
+    assert execution.output_data is None
+    assert all(n.inputs is None and n.outputs is None for n in execution.node_executions)
 
 
 @pytest.mark.asyncio

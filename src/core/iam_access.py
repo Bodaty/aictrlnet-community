@@ -10,8 +10,9 @@ own) and, unless they are the tenant's system agents, to an owner:
 
 Community has no tenant-administrator role. A higher edition contributes one
 with ``register_tenant_admin_check`` (Enterprise: ``tenant_users.role ==
-'admin'``). The shared default tenant holds every self-signup and has no single
-owner, so nobody but a superuser administers it.
+'admin'``), and grants it with ``register_tenant_admin_grant``. The shared
+default tenant holds every self-signup and has no single owner, so nobody but a
+superuser administers it.
 """
 
 from dataclasses import dataclass
@@ -39,6 +40,42 @@ def register_tenant_admin_check(check: TenantAdminCheck) -> None:
     """Contribute a ``check(db, user_id, tenant_id) -> bool`` for tenant administrators."""
     if check not in _TENANT_ADMIN_CHECKS:
         _TENANT_ADMIN_CHECKS.append(check)
+
+
+TenantAdminGrant = Callable[[Any, str, str], Awaitable[None]]
+_TENANT_ADMIN_GRANTS: List[TenantAdminGrant] = []
+
+
+class TenantAdminUnavailable(RuntimeError):
+    """This edition has no tenant-administrator role to grant."""
+
+
+def register_tenant_admin_grant(grant: TenantAdminGrant) -> None:
+    """Contribute a ``grant(db, user_id, tenant_id)`` that makes a user the tenant's
+    administrator, the role ``register_tenant_admin_check`` reads."""
+    if grant not in _TENANT_ADMIN_GRANTS:
+        _TENANT_ADMIN_GRANTS.append(grant)
+
+
+def tenant_admin_role_available() -> bool:
+    return bool(_TENANT_ADMIN_GRANTS)
+
+
+async def grant_tenant_admin(db, user_id: Any, tenant_id: Optional[str]) -> None:
+    """Make ``user_id`` an administrator of ``tenant_id`` through the edition's role.
+
+    Never by making a superuser: a superuser administers every tenant. Raises
+    ``TenantAdminUnavailable`` where the edition has no such role (Community, Business)
+    and ``ValueError`` for the shared default tenant or a missing id.
+    """
+    uid = _clean_id(user_id)
+    tid = str(tenant_id) if tenant_id else None
+    if not uid or not tid or tid == DEFAULT_TENANT_ID:
+        raise ValueError("a tenant administrator needs a user and a tenant other than the shared default")
+    if not _TENANT_ADMIN_GRANTS:
+        raise TenantAdminUnavailable("this edition has no tenant administrator role")
+    for grant in _TENANT_ADMIN_GRANTS:
+        await grant(db, uid, tid)
 
 
 @dataclass(frozen=True)

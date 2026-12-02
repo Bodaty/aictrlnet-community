@@ -41,7 +41,7 @@ class _RecordingAdapter(BaseAdapter):
 
 
 @pytest.fixture
-def run_node(monkeypatch, loop_local_app_sessions):
+def run_node(monkeypatch, loop_local_app_sessions, ai_step_out_of_trial):
     monkeypatch.setenv("SOME_TEST_VAR", SECRET)
     monkeypatch.delenv("LLM_SCRIPTED_MODE", raising=False)
     _RecordingAdapter.requests = []

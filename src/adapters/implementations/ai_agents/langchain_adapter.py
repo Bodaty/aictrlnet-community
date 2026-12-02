@@ -11,6 +11,7 @@ import httpx
 
 # Import the base AgenticAIAdapter
 from adapters.agentic_ai_adapter import AgenticAIAdapter
+from adapters.implementations.ai_agents.cascade_errors import cascade_failed_agent, cascade_failed_run
 from adapters.models import AdapterConfig, AdapterCategory, Edition, AdapterRequest
 from adapters.registry import adapter_registry
 
@@ -205,12 +206,8 @@ class LangChainAdapter(AgenticAIAdapter):
                     "config": config,
                     "created_at": datetime.utcnow().isoformat()
                 }
-            except:
-                return {
-                    "type": "mock_langchain_agent",
-                    "config": config,
-                    "created_at": datetime.utcnow().isoformat()
-                }
+            except Exception as e:
+                return cascade_failed_agent("LangChain", e)
         
         try:
             from langchain.agents import initialize_agent, AgentType
@@ -251,13 +248,7 @@ class LangChainAdapter(AgenticAIAdapter):
             
         except Exception as e:
             logger.error(f"Error creating LangChain agent: {str(e)}")
-            # Return mock agent on error
-            return {
-                "type": "mock_langchain_agent",
-                "config": config,
-                "error": str(e),
-                "created_at": datetime.utcnow().isoformat()
-            }
+            return cascade_failed_agent("LangChain", e)
     
     async def execute_agent(self, agent: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         """Execute the LangChain agent with rate limiting for Community Edition."""
@@ -277,7 +268,7 @@ class LangChainAdapter(AgenticAIAdapter):
                 pass
         
         # Check daily limit for Community Edition
-        if not await self._check_daily_limit(user_id):
+        if not self._check_daily_limit(user_id):
             # Track the failed request
             if usage_tracker:
                 await usage_tracker.track_ai_agent_request(
@@ -302,7 +293,10 @@ class LangChainAdapter(AgenticAIAdapter):
             self._increment_usage(user_id)
             
             input_text = request.get("input", "")
-            
+
+            if isinstance(agent, dict) and agent.get("type") == "error":
+                return {"error": agent.get("error", "Agent creation failed"), "status": "failed"}
+
             if isinstance(agent, dict) and agent.get("type") == "cascading_llm_agent":
                 # Use cascading LLM directly without full LangChain
                 cascading_llm = agent.get("llm")
@@ -333,33 +327,9 @@ class LangChainAdapter(AgenticAIAdapter):
                             "daily_limit": COMMUNITY_DAILY_LIMIT
                         }
                     except Exception as e:
-                        logger.error(f"Cascading LLM execution failed: {e}")
-                        # Fall through to mock response
+                        logger.error(f"Cascading LangChain execution failed: {e}")
+                        return cascade_failed_run("LangChain", e, start_time)
                 
-            if isinstance(agent, dict) and agent.get("type") == "mock_langchain_agent":
-                # Mock execution for when nothing works
-                await asyncio.sleep(0.5)  # Simulate processing
-                
-                # Track mock execution
-                if usage_tracker:
-                    await usage_tracker.track_ai_agent_request(
-                        tenant_id=tenant_id,
-                        adapter_type="langchain",
-                        agent_id=agent_id,
-                        request_type="execute",
-                        duration_ms=500,
-                        success=True,
-                        metadata={"mock": True, "input_length": len(input_text)}
-                    )
-                
-                return {
-                    "output": f"[Mock LangChain Response] Processed: {input_text}",
-                    "duration_ms": 500,
-                    "iterations": 1,
-                    "tools_used": [],
-                    "daily_usage": self._get_daily_usage(user_id),
-                    "daily_limit": COMMUNITY_DAILY_LIMIT
-                }
             
             # Real LangChain execution
             if self._langchain_available and "agent" in agent:
@@ -447,14 +417,6 @@ class LangChainAdapter(AgenticAIAdapter):
     async def get_agent_state(self, agent: Any) -> Dict[str, Any]:
         """Get current state of the LangChain agent."""
         try:
-            if isinstance(agent, dict) and agent.get("type") == "mock_langchain_agent":
-                return {
-                    "type": "mock",
-                    "config": agent.get("config", {}),
-                    "created_at": agent.get("created_at"),
-                    "memory": {"messages": [], "type": "mock"}
-                }
-            
             if self._langchain_available and "agent" in agent:
                 langchain_agent = agent["agent"]
                 memory = agent.get("memory")

@@ -85,7 +85,7 @@ class PlatformMonitoringService:
                 await self.cache.set(
                     f"platform_metrics:{user_id}",
                     metrics,
-                    ttl=60  # 1 minute TTL
+                    expire=60  # 1 minute
                 )
                 
                 # Publish metrics update

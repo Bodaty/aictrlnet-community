@@ -47,6 +47,10 @@ class GeminiModel:
     # return an error in future model generations") and refuse a request ending with a model turn.
     sampling: bool = True
     trailing_model_turn: bool = True
+    # USD per Google Search query a grounded answer runs. Vertex and Gemini API pricing, read
+    # 1 Dec 2026: 5,000 queries a month free across Gemini 3 and newer, then $14 per 1,000, each
+    # query billed. One call can't know where the month stands, so every query is charged.
+    grounding_query_usd: Optional[float] = None
 
 
 GEMINI_MODELS: Dict[str, GeminiModel] = {
@@ -65,7 +69,7 @@ GEMINI_MODELS: Dict[str, GeminiModel] = {
         prices=(Price((0.30, 2.50), (0.33, 2.75)),),
         source=VERTEX_PRICING_URL, checked=date(2026, 12, 1),
         locations=frozenset({"global", "us", "eu"}),
-        sampling=False, trailing_model_turn=False,
+        sampling=False, trailing_model_turn=False, grounding_query_usd=0.014,
     ),
     # Vertex pricing, "Gemini 3.8 Flash": introductory Global $0.75 / $3.75, Non-global $0.825 /
     # $4.125 through 31 Dec 2026; from 1 Jan 2027 Global $1.50 / $7.50, Non-global $1.65 / $8.25.
@@ -77,7 +81,7 @@ GEMINI_MODELS: Dict[str, GeminiModel] = {
         ),
         source=VERTEX_PRICING_URL, checked=date(2026, 12, 1),
         locations=frozenset({"global", "us", "eu"}),
-        sampling=False, trailing_model_turn=False,
+        sampling=False, trailing_model_turn=False, grounding_query_usd=0.014,
     ),
 }
 
@@ -139,3 +143,64 @@ def cost_usd(model: Optional[str], input_tokens: int, output_tokens: int,
     if rate is None:
         return None
     return ((input_tokens or 0) * rate[0] + (output_tokens or 0) * rate[1]) / 1_000_000
+
+
+def grounding_cost_usd(model: Optional[str], queries: int) -> float:
+    """What the Google Search queries a grounded answer ran cost; 0.0 where no price is cited."""
+    entry = gemini_model(model)
+    if entry is None or entry.grounding_query_usd is None:
+        return 0.0
+    return max(int(queries or 0), 0) * entry.grounding_query_usd
+
+
+# ── GEO answer engines ──────────────────────────────────────────────────────────────────────
+# The model each GEO answer engine runs and what one call costs, so a scorecard's cost is
+# known before a run. Search is the engine's own web search tool, billed per search.
+
+ANTHROPIC_PRICING_URL = "https://docs.anthropic.com/en/docs/about-claude/pricing"
+GEMINI_API_PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing"
+OPENAI_PRICING_URL = "https://developers.openai.com/api/docs/pricing"
+
+
+@dataclass(frozen=True)
+class GeoEngine:
+    model: str
+    input_per_mtok: float
+    output_per_mtok: float
+    per_search_usd: float
+    source: str
+    checked: date
+
+
+GEO_ENGINES: Dict[str, GeoEngine] = {
+    # Bobby, 1 Dec 2026: Sonnet 5.5 for the GEO answers. $2 / $10 per MTok; web search $10 per
+    # 1,000 searches.
+    "claude": GeoEngine("claude-sonnet-5-5", 2.0, 10.0, 0.010, ANTHROPIC_PRICING_URL, date(2026, 12, 1)),
+    # The Gemini API (an API key, the global rate): $0.30 / $2.50 per MTok; Google Search
+    # grounding $14 per 1,000 queries past 5,000 a month, every query charged here.
+    "gemini": GeoEngine("gemini-3.5-flash-lite", 0.30, 2.50, 0.014, GEMINI_API_PRICING_URL, date(2026, 12, 1)),
+    # Bobby, 1 Dec 2026 (cost first): gpt-6.1-terra, $1.00 / $5.00 per MTok (Standard). The
+    # Responses `web_search` tool: $10 per 1,000 calls, with search content billed as input at
+    # the model's rate (it comes back in usage.input_tokens).
+    "openai": GeoEngine("gpt-6.1-terra", 1.0, 5.0, 0.010, OPENAI_PRICING_URL, date(2026, 12, 1)),
+}
+
+
+def estimate_geo_call_usd(engine: str, input_tokens: int, output_tokens: int, searches: int) -> float:
+    """One GEO answer call's cost on `engine` (raises KeyError for an engine with no cited price)."""
+    e = GEO_ENGINES[engine]
+    return ((input_tokens or 0) * e.input_per_mtok + (output_tokens or 0) * e.output_per_mtok) / 1_000_000 \
+        + max(int(searches or 0), 0) * e.per_search_usd
+
+
+# ── Provider default models ─────────────────────────────────────────────────────────────────
+# USD per 1M tokens (input, output) for the adapter-wide Claude and OpenAI defaults
+# (llm/tier_resolver.PROVIDER_DEFAULT_MODELS), read 1 Dec 2026 from the pages cited above.
+PROVIDER_PRICES: Dict[str, Tuple[float, float]] = {
+    "claude-sonnet-5-5": (2.0, 10.0),   # ANTHROPIC_PRICING_URL
+    "gpt-6.1-terra": (1.0, 5.0),        # OPENAI_PRICING_URL, Standard
+}
+
+
+def provider_price_per_million(model: Optional[str]) -> Optional[Tuple[float, float]]:
+    return PROVIDER_PRICES.get(base_model(model))

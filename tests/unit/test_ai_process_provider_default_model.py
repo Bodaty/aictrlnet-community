@@ -45,17 +45,17 @@ async def _default_for(node, monkeypatch, adapter_id, org, env_default=VLLM_DEFA
 
 async def test_anthropic_with_no_model_runs_an_anthropic_model(node, monkeypatch):
     model = await _default_for(node, monkeypatch, "claude", _Org("anthropic"))
-    assert model == "claude-opus-5-5"
+    assert model == "claude-sonnet-5-5"
 
 
 async def test_anthropic_alias_adapter_runs_an_anthropic_model(node, monkeypatch):
     model = await _default_for(node, monkeypatch, "anthropic", _Org("claude"))
-    assert model == "claude-opus-5-5"
+    assert model == "claude-sonnet-5-5"
 
 
 async def test_openai_with_no_model_runs_an_openai_model(node, monkeypatch):
     model = await _default_for(node, monkeypatch, "openai", _Org("openai"))
-    assert model == "gpt-5.6"
+    assert model == "gpt-6.1-terra"
 
 
 async def test_deepseek_with_no_model_runs_a_deepseek_model(node, monkeypatch):
@@ -186,4 +186,4 @@ async def test_execute_records_the_adapter_the_step_resolved(monkeypatch):
             # Left registered, this fake would be the adapter a later test's step is sent to.
             adapter_registry._adapter_classes.pop("claude", None)
 
-    assert recorded and recorded[0].parameters["model"] == "claude-opus-5-5"
+    assert recorded and recorded[0].parameters["model"] == "claude-sonnet-5-5"

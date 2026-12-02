@@ -11,12 +11,17 @@ from sqlalchemy.orm import selectinload
 
 from models.platform_integration import (
     PlatformExecution, PlatformCredential, PlatformHealth,
-    PlatformAdapter
+    PlatformAdapter, PlatformBudgetAlert
 )
-from schemas.platform_integration import PlatformType, ExecutionStatus
+from schemas.platform_integration import PlatformType, ExecutionStatus, BudgetAlertConfig
+from core.database import bind_session_tenant
 from core.cache import RedisCache
 from core.events import event_bus
 from services.platform_monitoring_service import PlatformMonitoringService
+
+
+class SessionTenantConflict(Exception):
+    """The request's session belongs to, or may belong to, a tenant other than the caller's."""
 
 
 class PlatformCostOptimizer:
@@ -478,79 +483,99 @@ class PlatformCostOptimizer:
         
         return f"Recommended for {' and '.join(reasons)}"
     
+    BUDGET_EVALUATED = "on request; no notifications are sent"
+
+    def _bind_to(self, tenant_id: str) -> None:
+        """Bind the session to the tenant the alert belongs to, the caller's own: a session with
+        none bound would read and write as default-tenant. A session whose tenant can't be read
+        is refused, not treated as unbound."""
+        bound = self.db.info.get("tenant_id")
+        if bound is not None and not isinstance(bound, str):
+            raise SessionTenantConflict(f"the session's tenant is unreadable ({type(bound).__name__})")
+        if bound == tenant_id:
+            return
+        if self.db.in_transaction() is not False:
+            raise SessionTenantConflict(f"the session is in a transaction for tenant {bound!r}, not the caller's")
+        bind_session_tenant(self.db, tenant_id)
+
+    async def _active_alert(self, user_id: str, tenant_id: str) -> Optional[PlatformBudgetAlert]:
+        return (await self.db.execute(
+            select(PlatformBudgetAlert).where(
+                PlatformBudgetAlert.tenant_id == tenant_id,
+                PlatformBudgetAlert.user_id == user_id,
+                PlatformBudgetAlert.is_active.is_(True),
+            )
+        )).scalars().first()
+
+    @staticmethod
+    def _alert_dict(alert: PlatformBudgetAlert) -> Dict[str, Any]:
+        return {
+            "alert_id": str(alert.id),
+            "monthly_limit": float(alert.monthly_limit),
+            "daily_limit": float(alert.daily_limit) if alert.daily_limit is not None else None,
+            "alert_thresholds": list(alert.alert_thresholds or []),
+        }
+
     async def create_budget_alert(
         self,
         user_id: str,
-        budget_config: Dict[str, Any]
+        tenant_id: str,
+        config: BudgetAlertConfig,
     ) -> Dict[str, Any]:
-        """Create budget alert configuration"""
-        
-        alert_id = f"budget_{user_id}_{datetime.utcnow().timestamp()}"
-        
-        # Store in cache (in production, use database)
-        await self.cache.set(
-            f"budget_alert:{alert_id}",
-            {
-                "user_id": user_id,
-                "monthly_limit": budget_config.get("monthly_limit", 100),
-                "daily_limit": budget_config.get("daily_limit"),
-                "per_execution_limit": budget_config.get("per_execution_limit"),
-                "alert_thresholds": budget_config.get("alert_thresholds", [0.5, 0.8, 0.95]),
-                "notification_channels": budget_config.get("notification_channels", ["email"]),
-                "created_at": datetime.utcnow().isoformat(),
-                "is_active": True
-            },
-            ttl=86400 * 30  # 30 days
-        )
-        
-        return {
-            "alert_id": alert_id,
-            "status": "created",
-            "config": budget_config
-        }
-    
-    async def check_budget_status(self, user_id: str) -> Dict[str, Any]:
-        """Check current budget status and alerts"""
-        
-        # Get all budget alerts for user
-        # In production, this would query from database
-        budget_alerts = []
-        
-        # Calculate current spend
+        """Save the user's budget alert in their tenant, replacing the one they had."""
+        self._bind_to(tenant_id)
+        alert = await self._active_alert(user_id, tenant_id)
+        if alert is None:
+            alert = PlatformBudgetAlert(tenant_id=tenant_id, user_id=user_id)
+            self.db.add(alert)
+        alert.monthly_limit = config.monthly_limit
+        alert.daily_limit = config.daily_limit
+        alert.alert_thresholds = list(config.alert_thresholds)
+        await self.db.commit()
+        return {**self._alert_dict(alert), "status": "saved", "evaluated": self.BUDGET_EVALUATED}
+
+    async def check_budget_status(self, user_id: str, tenant_id: str) -> Dict[str, Any]:
+        """The user's spend this month and today against their alert, evaluated now."""
+        self._bind_to(tenant_id)
+        alert = await self._active_alert(user_id, tenant_id)
         current_spend = await self._calculate_current_spend(user_id)
-        
-        # Check against limits
+
         alerts_triggered = []
-        
-        for alert in budget_alerts:
-            if alert["monthly_limit"] and current_spend["monthly"] > alert["monthly_limit"]:
+        if alert is not None:
+            monthly_limit = float(alert.monthly_limit)
+            if current_spend["monthly"] > monthly_limit:
                 alerts_triggered.append({
                     "type": "monthly_limit_exceeded",
-                    "limit": alert["monthly_limit"],
+                    "limit": monthly_limit,
                     "current": current_spend["monthly"],
-                    "severity": "critical"
+                    "severity": "critical",
                 })
-            
-            # Check thresholds
-            for threshold in alert.get("alert_thresholds", []):
-                if current_spend["monthly"] > alert["monthly_limit"] * threshold:
+            for threshold in alert.alert_thresholds or []:
+                if current_spend["monthly"] >= monthly_limit * threshold:
                     alerts_triggered.append({
                         "type": "threshold_reached",
                         "threshold": threshold,
-                        "limit": alert["monthly_limit"],
+                        "limit": monthly_limit,
                         "current": current_spend["monthly"],
-                        "severity": "warning" if threshold < 0.9 else "critical"
+                        "severity": "warning" if threshold < 0.9 else "critical",
                     })
-        
+            if alert.daily_limit is not None and current_spend["daily"] > float(alert.daily_limit):
+                alerts_triggered.append({
+                    "type": "daily_limit_exceeded",
+                    "limit": float(alert.daily_limit),
+                    "current": current_spend["daily"],
+                    "severity": "critical",
+                })
+
         return {
+            "alert": self._alert_dict(alert) if alert is not None else None,
             "current_spend": current_spend,
-            "budget_status": "ok" if not alerts_triggered else "alert",
+            "budget_status": "no_alert" if alert is None else ("alert" if alerts_triggered else "ok"),
             "alerts": alerts_triggered,
-            "recommendations": self._generate_budget_recommendations(
-                current_spend, alerts_triggered
-            )
+            "evaluated": self.BUDGET_EVALUATED,
+            "recommendations": self._generate_budget_recommendations(current_spend, alerts_triggered),
         }
-    
+
     async def _calculate_current_spend(self, user_id: str) -> Dict[str, float]:
         """Calculate current spending for user"""
         now = datetime.utcnow()

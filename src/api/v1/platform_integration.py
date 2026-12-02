@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from core.database import get_db
+from core.authz import require_tenant
+from core.cache import get_cache
 from core.dependencies import get_current_user_safe
 from schemas.platform_integration import (
     PlatformType,
@@ -34,7 +36,8 @@ from schemas.platform_integration import (
     PlatformWebhookResponse,
     WebhookDeliveryResponse,
     WebhookEventRequest,
-    WebhookVerificationRequest
+    WebhookVerificationRequest,
+    BudgetAlertConfig,
 )
 from services.platform_credential_service import PlatformCredentialService
 from services.platform_adapters import PlatformAdapterService, ExecutionRequest
@@ -43,7 +46,7 @@ from services.cloud_detection import cloud_detector
 from services.platform_cloud_config import platform_cloud_config
 from services.platform_usage_limiter import PlatformUsageLimiter
 from services.platform_monitoring_service import PlatformMonitoringService
-from services.platform_cost_optimizer import PlatformCostOptimizer
+from services.platform_cost_optimizer import PlatformCostOptimizer, SessionTenantConflict
 from services.platform_execution_cache import PlatformExecutionCache
 
 logger = logging.getLogger(__name__)
@@ -465,8 +468,8 @@ async def execute_platform_workflow(
         execution_metadata=execution_request.execution_metadata
     )
     db.add(db_execution)
-    db.commit()
-    db.refresh(db_execution)
+    await db.commit()
+    await db.refresh(db_execution)
     
     # Execute workflow
     try:
@@ -491,8 +494,8 @@ async def execute_platform_workflow(
         db_execution.duration_ms = response.duration_ms
         db_execution.estimated_cost = response.cost_estimate or 0
         
-        db.commit()
-        db.refresh(db_execution)
+        await db.commit()
+        await db.refresh(db_execution)
         
         return PlatformExecutionResponse.model_validate(db_execution)
         
@@ -501,7 +504,7 @@ async def execute_platform_workflow(
         db_execution.status = "failed"
         db_execution.error_data = {"error": str(e)}
         db_execution.completed_at = datetime.utcnow()
-        db.commit()
+        await db.commit()
         
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1713,41 +1716,19 @@ async def get_real_time_metrics(
             detail="Authentication required"
         )
 
+    key = f"platform_metrics:{current_user.get('id')}"
     try:
-        # Try to get from cache first
-        from core.cache import CacheService
-        cache = CacheService()
+        metrics = await (await get_cache()).get(key)
+    except Exception as e:  # no cache (hosted runs no Redis): compute them
+        logger.warning(f"Real-time metrics cache unavailable: {e}")
+        metrics = None
 
-        metrics = await cache.get(f"platform_metrics:{current_user.get('id')}")
+    if not metrics:
+        monitoring_service = PlatformMonitoringService(db)
+        executions = await monitoring_service._get_recent_executions(current_user.get("id"), minutes=5)
+        metrics = await monitoring_service._calculate_real_time_metrics(executions)
 
-        if not metrics:
-            # Calculate fresh metrics
-            monitoring_service = PlatformMonitoringService(db)
-            executions = await monitoring_service._get_recent_executions(
-                current_user.get("id"),
-                minutes=5
-            )
-            metrics = await monitoring_service._calculate_real_time_metrics(executions)
-
-        return metrics
-    except Exception as e:
-        logger.warning(f"Failed to get real-time metrics: {e}")
-        # Return default empty metrics
-        return {
-            "timestamp": datetime.utcnow().isoformat(),
-            "executions": {
-                "total": 0,
-                "successful": 0,
-                "failed": 0,
-                "pending": 0
-            },
-            "performance": {
-                "avg_duration_ms": 0,
-                "p95_duration_ms": 0,
-                "error_rate": 0
-            },
-            "by_platform": {}
-        }
+    return metrics
 
 
 @router.get("/monitoring/analytics")
@@ -1944,33 +1925,37 @@ async def optimize_workflow_routing(
 
 @router.post("/cost/budget-alert")
 async def create_budget_alert(
-    budget_config: Dict[str, Any],
+    budget_config: BudgetAlertConfig,
     current_user = Depends(get_current_user_safe),
     db: AsyncSession = Depends(get_db)
 ):
-    """Create budget alert configuration"""
+    """Save the caller's budget alert on external automation-platform spend, replacing theirs.
+
+    Evaluated when the budget status is asked for; nothing sends notifications."""
     if not current_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required"
         )
+    tenant_id = require_tenant(current_user)  # the caller's, never a session's default-tenant
 
     try:
-        cost_optimizer = PlatformCostOptimizer(db)
-        result = await cost_optimizer.create_budget_alert(
-            user_id=current_user.get("id"),
-            budget_config=budget_config
-        )
-
-        return result
+        return await PlatformCostOptimizer(db).create_budget_alert(
+            user_id=current_user.get("id"), tenant_id=tenant_id, config=budget_config)
+    except SessionTenantConflict as e:
+        logger.warning(f"Budget alert refused: {e}")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Budget alert not saved: the request's session is not bound to your tenant")
     except Exception as e:
-        logger.warning(f"Failed to create budget alert: {e}")
-        # Return acknowledgment with default values
-        return {
-            "status": "configured",
-            "message": "Budget alert configuration saved",
-            "config": budget_config
-        }
+        logger.error(f"Budget alert not saved: {type(e).__name__}: {e}")
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Budget alert not saved",
+        )
 
 
 @router.get("/cost/budget-status")
@@ -1978,19 +1963,20 @@ async def get_budget_status(
     current_user = Depends(get_current_user_safe),
     db: AsyncSession = Depends(get_db)
 ):
-    """Check current budget status and alerts"""
+    """The caller's platform spend against their budget alert, evaluated now."""
     if not current_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required"
         )
 
-    cost_optimizer = PlatformCostOptimizer(db)
-    budget_status = await cost_optimizer.check_budget_status(
-        user_id=current_user.get("id")
-    )
-
-    return budget_status
+    try:
+        return await PlatformCostOptimizer(db).check_budget_status(
+            user_id=current_user.get("id"), tenant_id=require_tenant(current_user))
+    except SessionTenantConflict as e:
+        logger.warning(f"Budget status refused: {e}")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Budget status not read: the request's session is not bound to your tenant")
 
 
 @router.get("/cost/optimization-opportunities")

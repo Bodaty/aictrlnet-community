@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from core.mcp_access import MCPCaller, can_read, can_use
-from core.tenant_context import DEFAULT_TENANT_ID
+from core.tenant_context import DEFAULT_TENANT_ID, get_tenant_id_or_none
 
 from . import observability, self_server
 from .metering import (
@@ -1281,13 +1281,21 @@ async def _handle_research_api(
             "This tool requires the Business edition or higher"
         ) from exc
 
-    svc = APIResearchService()
+    svc = APIResearchService(llm_service=_research_model())
     spec = await svc.research_api(
         api_name=arguments["api_name"],
         documentation_url=arguments.get("documentation_url"),
         user_context=arguments.get("user_context"),
+        tenant_id=get_tenant_id_or_none(),
     )
     return spec
+
+
+def _research_model():
+    """The model API research asks; without one it only knows its built-in list of APIs."""
+    from llm.service import LLMService
+
+    return LLMService()
 
 
 async def _handle_generate_adapter(
@@ -1377,11 +1385,12 @@ async def _handle_self_extend(
             "This tool requires the Business edition or higher"
         ) from exc
 
-    research_svc = APIResearchService()
+    research_svc = APIResearchService(llm_service=_research_model())
     spec = await research_svc.research_api(
         api_name=arguments["api_name"],
         documentation_url=arguments.get("documentation_url"),
         user_context=arguments.get("user_context"),
+        tenant_id=get_tenant_id_or_none(),
     )
 
     adapter_svc = GeneratedAdapterService(db)

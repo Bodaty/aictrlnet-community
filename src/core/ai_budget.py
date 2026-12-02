@@ -193,7 +193,8 @@ def call_cost_usd(adapter_id: str, request: Any, response: Any) -> float:
         else:
             # a Gemini model's cited price, at the non-global rate (the higher one) since the
             # call's endpoint isn't known here; any other model at the highest listed price
-            in_price, out_price = model_prices.price_per_million(model) or _MAX_PRICE
+            in_price, out_price = (model_prices.price_per_million(model)
+                                   or model_prices.provider_price_per_million(model) or _MAX_PRICE)
         return (in_tok * in_price + out_tok * out_price) / 1_000_000
 
     sent = json.dumps(getattr(request, "parameters", None) or {}, default=str)

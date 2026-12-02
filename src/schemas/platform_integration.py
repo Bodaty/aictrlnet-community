@@ -1,6 +1,8 @@
 """Platform Integration schemas for Community Edition"""
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Dict, Any, Optional, List
+from decimal import Decimal
+
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
+from typing import Annotated, Dict, Any, Optional, List
 from datetime import datetime
 from enum import Enum
 
@@ -487,3 +489,34 @@ class WebhookEventRequest(BaseModel):
 class WebhookVerificationRequest(BaseModel):
     """Request to verify webhook endpoint"""
     test_payload: Optional[Dict[str, Any]] = None
+
+
+# Settings an alert used to accept that nothing enforces or sends.
+UNSUPPORTED_BUDGET_SETTINGS = ("per_execution_limit", "notification_channels")
+
+
+class BudgetAlertConfig(BaseModel):
+    """A user's budget alert on external automation-platform spend, in dollars.
+
+    It is evaluated when the budget status is asked for; nothing sends notifications."""
+    monthly_limit: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
+    daily_limit: Optional[Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]] = None
+    alert_thresholds: List[float] = Field(default_factory=lambda: [0.5, 0.8, 0.95])
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_unsupported(cls, data):
+        if isinstance(data, dict):
+            named = [key for key in UNSUPPORTED_BUDGET_SETTINGS if key in data]
+            if named:
+                raise ValueError(f"{', '.join(named)} not supported: nothing enforces or sends them")
+        return data
+
+    @field_validator("alert_thresholds")
+    @classmethod
+    def _fractions_of_the_limit(cls, thresholds):
+        if any(not 0 < t <= 1 for t in thresholds):
+            raise ValueError("each threshold is a fraction of the monthly limit, above 0 and at most 1")
+        return sorted(set(thresholds))

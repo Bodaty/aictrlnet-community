@@ -141,6 +141,7 @@ COMMUNITY_TABLES = {
     'platform_adapters',
     'platform_health',
     'platform_webhooks',
+    'platform_budget_alerts',
     # Data quality
     'data_quality_checks',
     'data_quality_results',

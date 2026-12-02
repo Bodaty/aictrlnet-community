@@ -6,6 +6,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 
 from adapters.agentic_ai_adapter import AgenticAIAdapter
+from adapters.implementations.ai_agents.cascade_errors import cascade_failed_agent, cascade_failed_run
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
 
@@ -214,12 +215,8 @@ class CrewAIAdapter(AgenticAIAdapter):
                     "config": config,
                     "created_at": datetime.utcnow().isoformat()
                 }
-            except:
-                return {
-                    "type": "mock_crewai_agent",
-                    "config": config,
-                    "created_at": datetime.utcnow().isoformat()
-                }
+            except Exception as e:
+                return cascade_failed_agent("CrewAI", e)
         
         try:
             # Use cascading LLM for CrewAI
@@ -282,18 +279,8 @@ class CrewAIAdapter(AgenticAIAdapter):
                     }
                 except Exception as e:
                     logger.error(f"Cascading CrewAI execution failed: {e}")
-                    # Fall through to mock response
+                    return cascade_failed_run("CrewAI", e, start_time)
         
-        if isinstance(agent, dict) and agent.get("type") == "mock_crewai_agent":
-            # Mock execution for when nothing works
-            await asyncio.sleep(0.5)  # Simulate processing
-            
-            return {
-                "output": f"[CrewAI Mock] Processing task: {request.get('task', request.get('input', 'No input'))}",
-                "duration_ms": 500,
-                "agent_type": "crewai",
-                "mock": True
-            }
         
         # Real CrewAI execution would go here
         return {

@@ -940,10 +940,48 @@ async def _submission_runs(row: Any) -> List[uuid.UUID]:
     return runs + [r for r in found if r not in runs]
 
 
-async def _purge_one(row: Any) -> None:
+async def _stop_runs(runs: List[uuid.UUID]) -> bool:
+    """Cancel each of the runs that has not finished, so its final write, which lands only on an
+    unfinished run (services.workflow_execution.final_status_update_statement), is refused after
+    the purge and its executor starts no further step. True when one was running: a step it has
+    in flight can still save its output (nodes.executor._persist_node_execution_status). A
+    cancelled pending run never starts (start_execution refuses a run that is not pending)."""
+    from models.workflow_execution import (NodeExecution, NodeExecutionStatus, WorkflowExecution,
+                                           WorkflowExecutionStatus)
+    from services.workflow_execution import FINISHED_EXECUTION_STATUSES
+
+    if not runs:
+        return False
+    async with _admin_session() as db:
+        running = (await db.execute(
+            select(WorkflowExecution.id)
+            .where(WorkflowExecution.id.in_(runs),
+                   WorkflowExecution.status.in_([WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.RESUMING]))
+        )).scalars().all()
+        stopped = (await db.execute(
+            update(WorkflowExecution)
+            .where(WorkflowExecution.id.in_(runs), WorkflowExecution.status.notin_(FINISHED_EXECUTION_STATUSES))
+            .values(status=WorkflowExecutionStatus.CANCELLED, completed_at=datetime.utcnow())
+            .returning(WorkflowExecution.id)
+        )).scalars().all()
+        if stopped:
+            await db.execute(
+                update(NodeExecution)
+                .where(NodeExecution.execution_id.in_(stopped),
+                       NodeExecution.status.in_([NodeExecutionStatus.PENDING, NodeExecutionStatus.RUNNING]))
+                .values(status=NodeExecutionStatus.CANCELLED, completed_at=datetime.utcnow()))
+        await db.commit()
+    return bool(running)
+
+
+async def _purge_one(row: Any) -> bool:
+    """Purge one submission; False when it stays due. A run still running is stopped and cleared,
+    but a step it had in flight may save its output afterwards, so the submission is marked purged
+    only by a later purge that clears the run again once nothing can write to it."""
     from services.file_staging import delete_staged_file
 
     runs = await _submission_runs(row)
+    was_running = await _stop_runs(runs)
     file_ids = {str(row.staged_file_id)} if row.staged_file_id else set()
     for execution_id in runs:
         file_ids.update(await _clear_run_content(execution_id))
@@ -956,14 +994,22 @@ async def _purge_one(row: Any) -> None:
     async with _admin_session() as db:
         # Nothing on the row ties it to a sender after purge: the salted sender hash goes, and so
         # does the email dedupe key (the sender's address with the Message-ID). The kept result
-        # loses what the person was told to do, which a workflow may have written from the message.
+        # loses what the person was told to do and the reasons, which a workflow or a model wrote
+        # from the message: the verdict, headline, consensus and each vote's option and confidence stay.
+        # All of it goes now; only the status waits while a stopped run may still be writing.
+        values = dict(feedback=kept if kept is not None else null(), staged_file_id=None,
+                      content_key=None, sender_hash="", source_message_hash=None,
+                      result=cast(cast(PublicSubmission.result, JSONB)
+                                  .op("-")(literal("what_to_do", Text))
+                                  .op("-")(literal("reasons", Text)), JSON))
+        if not was_running:
+            values["status"] = "purged"
         await db.execute(
             update(PublicSubmission)
             .where(PublicSubmission.id == row.id, PublicSubmission.status != "purged")
-            .values(status="purged", feedback=kept if kept is not None else null(), staged_file_id=None,
-                    content_key=None, sender_hash="", source_message_hash=None,
-                    result=cast(cast(PublicSubmission.result, JSONB).op("-")(literal("what_to_do", Text)), JSON)))
+            .values(**values))
         await db.commit()
+    return not was_running
 
 
 SENDER_COUNTS_KEPT_DAYS = 2
@@ -1000,7 +1046,9 @@ async def purge_public_content(now: Optional[datetime] = None) -> int:
     share, and of opted-in ones older than their entry's share retention (or past
     ``content_expires_at`` when the entry has none); returns how many were purged. A
     submission any step of whose purge fails stays un-purged (logged) and is retried
-    by the next purge."""
+    by the next purge. A submission whose run was still running is cleared and its run
+    stopped, but it is marked purged only by the next purge, which clears what the run
+    wrote after this one (see _purge_one)."""
     if not _ensure_edition_hooks():
         return 0
     cutoff = now or datetime.now(timezone.utc)
@@ -1019,6 +1067,7 @@ async def purge_public_content(now: Optional[datetime] = None) -> int:
               opted_in_due)
     purged = 0
     failed: List[uuid.UUID] = []
+    deferred: List[uuid.UUID] = []
     while True:
         stmt = (
             select(PublicSubmission.id, PublicSubmission.execution_id, PublicSubmission.staged_file_id,
@@ -1027,22 +1076,26 @@ async def purge_public_content(now: Optional[datetime] = None) -> int:
             .order_by(PublicSubmission.content_expires_at)
             .limit(_PURGE_BATCH)
         )
-        if failed:
-            stmt = stmt.where(PublicSubmission.id.notin_(failed))
+        if failed or deferred:
+            stmt = stmt.where(PublicSubmission.id.notin_(failed + deferred))
         async with _admin_session() as db:
             rows = (await db.execute(stmt)).all()
         if not rows:
             break
         for row in rows:
             try:
-                await _purge_one(row)
+                done = await _purge_one(row)
             except Exception:
                 logger.exception("Public submission %s not purged; the next purge retries it", row.id)
                 failed.append(row.id)
                 continue
+            if not done:
+                deferred.append(row.id)
+                continue
             purged += 1
-    if purged or failed:
-        logger.info("[public-entry] purged %d submissions' content; %d left for retry", purged, len(failed))
+    if purged or failed or deferred:
+        logger.info("[public-entry] purged %d submissions' content; %d left for retry; %d stopped while running, "
+                    "finished by the next purge", purged, len(failed), len(deferred))
     try:
         pruned = await _prune_sender_counts(daily_counters.utc_today())
         if pruned:

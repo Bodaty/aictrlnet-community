@@ -92,6 +92,7 @@ from .usage_metrics import (
 from .platform_integration import (
     PlatformCredential,
     PlatformExecution,
+    PlatformBudgetAlert,
     PlatformAdapter,
     PlatformHealth,
     PlatformWebhook,
@@ -194,6 +195,7 @@ __all__ = [
     "UsageLimit",
     # Platform Integration models
     "PlatformCredential",
+    "PlatformBudgetAlert",
     "PlatformExecution",
     "PlatformAdapter",
     "PlatformHealth",

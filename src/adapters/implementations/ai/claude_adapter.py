@@ -16,17 +16,19 @@ from adapters.models import (
 )
 from adapters.tool_calling import ToolCallingMixin, ToolCallingRequest, ToolCallingResponse
 from events.event_bus import event_bus
+from llm import model_prices
 from llm.tier_resolver import PROVIDER_DEFAULT_MODELS
 
 CLAUDE_DEFAULT_MODEL = PROVIDER_DEFAULT_MODELS["anthropic"]
 # The GEO answer-engine series is measured on this model with web_search_20250305; it moves
-# only by a deliberate switch recorded in the GEO ledger, not with the default model.
-GEO_ANSWER_MODEL = "claude-opus-4-8"
+# only by a deliberate switch recorded in the GEO ledger, not with the default model. Since
+# 1 Dec 2026 (Bobby): claude-sonnet-5-5, read from llm/model_prices.GEO_ENGINES with its price.
+GEO_ANSWER_MODEL = model_prices.GEO_ENGINES["claude"].model
 # The cheapest current model: the health check only needs a 200.
 HEALTH_CHECK_MODEL = "claude-haiku-5-5"
 
 # Per million tokens (input, output), Anthropic first-party prices; matched by prefix,
-# longest first. A model not listed is priced as the default model.
+# longest first. A model not listed is priced at the highest listed price, never below it.
 MODEL_PRICES = {
     "claude-fable-5-2": (8.0, 40.0),
     "claude-fable-5-1": (10.0, 50.0),
@@ -52,7 +54,7 @@ def _price_for(model: str):
     for prefix in sorted(MODEL_PRICES, key=len, reverse=True):
         if (model or "").startswith(prefix):
             return MODEL_PRICES[prefix]
-    return MODEL_PRICES[CLAUDE_DEFAULT_MODEL]
+    return max(MODEL_PRICES.values(), key=lambda price: (price[1], price[0]))
 
 
 def _output_config(model: str, requested_effort: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -391,6 +393,11 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                     seen.add(s["url"])
                     deduped.append(s)
             usage = result.get("usage") or {}
+            searches = int(((usage.get("server_tool_use") or {}).get("web_search_requests")) or 0)
+            served = result.get("model") or model
+            in_price, out_price = _price_for(served)
+            cost = ((usage.get("input_tokens") or 0) * in_price + (usage.get("output_tokens") or 0) * out_price) \
+                / 1_000_000 + searches * model_prices.GEO_ENGINES["claude"].per_search_usd
 
             return AdapterResponse(
                 request_id=request.id, capability=request.capability, status="success",
@@ -398,11 +405,12 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                     "content": content_text,
                     "citations": citations,
                     "search_results": deduped,
-                    "model": result.get("model") or model,
+                    "model": served,
                     "usage": usage,
+                    "search_queries": searches,
                 },
                 duration_ms=(datetime.utcnow() - start_time).total_seconds() * 1000,
-                cost=0.0,
+                cost=cost,
                 tokens_used=(usage.get("input_tokens", 0) + usage.get("output_tokens", 0)) or None,
                 metadata={"claude_id": result.get("id")},
             )

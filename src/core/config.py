@@ -127,6 +127,19 @@ class Settings(BaseSettings):
     # Channel Webhook Secrets
     DISCORD_PUBLIC_KEY: str = Field(default="", description="Hex-encoded Ed25519 public key from Discord Developer Portal")
     EMAIL_WEBHOOK_SECRET: str = Field(default="", description="Shared secret for email inbound webhook validation")
+    SLACK_SIGNING_SECRET: str = Field(default="", description="Slack app signing secret (inbound webhook)")
+    WHATSAPP_APP_SECRET: str = Field(default="", description="WhatsApp (Meta) app secret (inbound webhook)")
+    TELEGRAM_SECRET_TOKEN: str = Field(default="", description="Telegram webhook secret token (inbound webhook)")
+    TWILIO_AUTH_TOKEN: str = Field(default="", description="Twilio auth token (inbound signature and outbound SMS)")
+
+    # Channel replies: the platform's own bot per channel (services/channel_outbound.py)
+    TELEGRAM_BOT_TOKEN: str = Field(default="", description="Telegram bot token")
+    WHATSAPP_ACCESS_TOKEN: str = Field(default="", description="WhatsApp Cloud API access token")
+    WHATSAPP_PHONE_NUMBER_ID: str = Field(default="", description="WhatsApp Cloud API phone number id")
+    TWILIO_ACCOUNT_SID: str = Field(default="", description="Twilio account SID")
+    TWILIO_FROM_NUMBER: str = Field(default="", description="Twilio number SMS replies are sent from")
+    SLACK_BOT_TOKEN: str = Field(default="", description="Slack bot token (xoxb-)")
+    DISCORD_BOT_TOKEN: str = Field(default="", description="Discord bot token")
 
     # Outbound email (SendGrid preferred, SMTP fallback)
     SENDGRID_API_KEY: str = Field(default="", description="SendGrid API key for outbound email")

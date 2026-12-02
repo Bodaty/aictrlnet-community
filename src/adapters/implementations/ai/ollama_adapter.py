@@ -731,7 +731,8 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
         except Exception as e:
             return {
                 "status": "unhealthy",
-                "error": str(e),
+                # Some httpx errors (a read timeout) have an empty message; the type still says what failed.
+                "error": str(e) or type(e).__name__,
                 "server_url": self.base_url
             }
     
@@ -746,6 +747,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
             request_id=request.id,
             capability=request.capability,
             status="success" if health_status["status"] == "healthy" else "error",
+            error=health_status.get("error"),
             data=health_status,
             duration_ms=duration_ms,
             cost=0.0

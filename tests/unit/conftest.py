@@ -68,3 +68,21 @@ def loop_local_app_sessions(monkeypatch):
     monkeypatch.setattr(database, "get_session_maker", lambda: maker)
     return maker
 
+
+
+@pytest.fixture
+def ai_step_out_of_trial(monkeypatch):
+    """The org's LLM settings, as the AI step reads them, are an org out of trial.
+
+    Without this the step reads the tenant's settings from the database. A tenant row with no
+    "llm" block reads as trial mode, and trial mode swaps the step's adapter for whatever
+    ``_auto_select_adapter`` picks from the process-wide registry: the test's own adapter when
+    nothing else is registered, 'claude' after another test on the same worker registered it
+    (Beast gate, 29 Nov: 7 failures on a tree that passed on the laptop). AI-step unit tests
+    use this so their result depends on neither database state nor test order."""
+    from llm.org_llm_settings import OrgLLMSettings
+
+    async def out_of_trial(tenant_id, db):
+        return OrgLLMSettings(trial_mode=False)
+
+    monkeypatch.setattr("llm.org_llm_settings.get_org_llm_settings", out_of_trial)

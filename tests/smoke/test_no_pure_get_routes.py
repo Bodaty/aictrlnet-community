@@ -57,7 +57,6 @@ DECLARED_PURE_ROUTES = {
     'GET /api/v1/platform-integration/cloud/config': 'environment config',
     'GET /api/v1/platform-integration/cloud/info': 'environment config',
     'GET /api/v1/platform-integration/credentials/backend/info': 'static description of the credential backend',
-    'GET /api/v1/platform-integration/monitoring/metrics/realtime': 'in-process execution counters',
     'GET /api/v1/resource-pools/types': 'static type catalog',
     'GET /api/v1/users/api-keys/available-scopes': 'static scope catalog',
     'GET /api/v1/users/me/preferences': 'read from the user row (merged with defaults)',
