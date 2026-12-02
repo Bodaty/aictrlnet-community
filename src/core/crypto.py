@@ -261,6 +261,18 @@ def phi_cipher(tenant_id: str) -> Fernet:
     return _phi_ciphers[tenant_id]
 
 
+def tenant_hmac_key(purpose: str, tenant_id: str) -> bytes:
+    """A secret key for keyed hashes of one tenant's identifiers.
+
+    Derived like ``phi_cipher``: from ENCRYPTION_KEY, for this purpose and this
+    tenant, so a hash made under it can't be reproduced by hashing guesses
+    without the deployment's key, and never matches another tenant's.
+    """
+    if not tenant_id:
+        raise ValueError("tenant_hmac_key needs a tenant")
+    return base64.urlsafe_b64decode(_derive(f"{purpose}:{tenant_id}", ENCRYPTION_KEY))
+
+
 def encrypt_data(data: Any) -> str:
     """Encrypt data to a string.
     
