@@ -492,8 +492,8 @@ class StripeService:
             return
 
         # handle_webhook bound the session to the buyer's tenant; a new row goes there.
-        from core.database import session_tenant
-        tenant_id = session_tenant(self.db)
+        from core.tenant_context import writer_tenant
+        tenant_id = writer_tenant(self.db)
 
         stripe_subscription_id = session_data.get("subscription")
         stripe_customer_id = session_data.get("customer")
@@ -618,9 +618,9 @@ class StripeService:
             return
 
         # handle_webhook bound the session to the buyer's tenant; a new row goes there.
-        from core.database import session_tenant
+        from core.tenant_context import writer_tenant
         user = await self.db.get(User, user_id)
-        tenant_id = session_tenant(self.db)
+        tenant_id = writer_tenant(self.db)
 
         # Map Stripe status
         stripe_status = subscription_data.get("status", "active")

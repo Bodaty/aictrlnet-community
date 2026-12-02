@@ -15,7 +15,7 @@ from core.database import get_db
 from core.security import get_current_active_user
 from core.enforcement import LicenseEnforcer, LimitType
 from core.usage_tracker import get_usage_tracker
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import get_current_tenant_id, writer_tenant
 from core.authz import assert_tenant_access, is_superuser, resolve_caller_tenant
 from middleware.enforcement import require_feature
 from core.upgrade_hints import attach_upgrade_hints
@@ -407,7 +407,7 @@ async def create_workflow(
     """Create a new workflow."""
     t0 = time.monotonic()
     # Check workflow limit
-    tenant_id = get_safe_attr(current_user, "tenant_id", None) or get_current_tenant_id()
+    tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
     enforcer = LicenseEnforcer(db)
     await enforcer.check_limit(
         tenant_id=tenant_id,
@@ -528,7 +528,7 @@ async def create_workflow_from_template(
 ):
     """Create a workflow from a template."""
     # Check workflow limit
-    tenant_id = get_safe_attr(current_user, "tenant_id", None) or get_current_tenant_id()
+    tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
     enforcer = LicenseEnforcer(db)
     await enforcer.check_limit(
         tenant_id=tenant_id,
@@ -977,7 +977,7 @@ async def execute_workflow(
 ):
     """Execute a workflow."""
     # Check execution limit
-    tenant_id = get_safe_attr(current_user, "tenant_id", None) or get_current_tenant_id()
+    tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
     enforcer = LicenseEnforcer(db)
     await enforcer.check_limit(
         tenant_id=tenant_id,
@@ -1673,7 +1673,7 @@ async def trigger_workflow_manual(
 
     import uuid
     user_id = get_safe_user_id(current_user)
-    tenant_id = get_safe_attr(current_user, "tenant_id", None) or get_current_tenant_id()
+    tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
     try:
         execution = await scheduler.trigger_workflow(
             workflow_id=uuid.UUID(workflow_id),
@@ -1797,7 +1797,7 @@ async def create_manual_workflow(
             definition=grant_if_protected(final_definition, get_safe_user_id(current_user)),
             active=True,
             tags=["manual_created", workflow_category],
-            tenant_id=get_safe_attr(current_user, 'tenant_id', None) or get_current_tenant_id(),
+            tenant_id=get_safe_attr(current_user, 'tenant_id', None) or writer_tenant(db),
             run_as_user_id=owner_for(get_safe_user_id(current_user)),
         )
         
@@ -1862,7 +1862,7 @@ async def create_manual_workflow(
         # Track usage
         usage_tracker = await get_usage_tracker(db)
         await usage_tracker.track_usage(
-            tenant_id=get_safe_attr(current_user, 'tenant_id', None) or get_current_tenant_id(),
+            tenant_id=get_safe_attr(current_user, 'tenant_id', None) or writer_tenant(db),
             metric_type='workflow_manual_creation',
             value=1.0,
             metadata={'workflow_id': str(workflow.id), 'user_id': get_safe_user_id(current_user) or 'anonymous'}

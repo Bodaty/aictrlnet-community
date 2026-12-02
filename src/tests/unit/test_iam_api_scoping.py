@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from api.v1.endpoints import iam
-from core.database import get_db
+from core.database import bind_session_tenant, get_db
 from core.enforcement_dependency import enforce_agent_limit
 from core.security import get_current_active_user
 
@@ -38,7 +38,8 @@ def _client(user_id, db):
     app.dependency_overrides[get_current_active_user] = lambda: _user(user_id)
     app.dependency_overrides[enforce_agent_limit] = lambda: None
 
-    async def _db():
+    async def _db():  # as get_db binds a signed-in user's tenant
+        bind_session_tenant(db, "default-tenant")
         yield db
     app.dependency_overrides[get_db] = _db
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")

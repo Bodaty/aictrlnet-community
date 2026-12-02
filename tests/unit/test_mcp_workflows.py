@@ -24,6 +24,7 @@ class _Result:
 class _Db:
     def __init__(self, found=None):
         self.found, self.added = found, []
+        self.info = {"tenant_id": "t1"}  # bound to the caller's tenant, as get_db binds it
 
     async def execute(self, *args, **kwargs):
         return _Result(self.found)

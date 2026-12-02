@@ -8,7 +8,7 @@ import json
 from models.community import WorkflowDefinition, WorkflowInstance
 from schemas.workflow import WorkflowCreate, WorkflowUpdate
 from .workflow_template_service import create_workflow_template_service
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import writer_tenant
 from .managed_workflows import refuse_managed_change
 from .workflow_identity import (  # noqa: F401
     DefinitionChangeForbidden,
@@ -181,7 +181,7 @@ class WorkflowService:
             description=workflow_data.description,
             definition=definition_dict,
             tags=workflow_data.tags,
-            tenant_id=tenant_id or get_current_tenant_id(),  # Ensure tenant_id is never None
+            tenant_id=tenant_id or writer_tenant(self.db),  # Ensure tenant_id is never None
             run_as_user_id=owner_for(actor_id),
             workflow_metadata={
                 "category": workflow_data.category,
@@ -228,7 +228,7 @@ class WorkflowService:
             definition=workflow_config,
             tags=template_dict.get("tags", []),
             active=True,  # Templates create active workflows by default
-            tenant_id=tenant_id or get_current_tenant_id(),  # Ensure tenant_id is never None
+            tenant_id=tenant_id or writer_tenant(self.db),  # Ensure tenant_id is never None
             run_as_user_id=owner_for(owner_id),
             workflow_metadata={
                 "template_id": str(template_dict.get("id")),  # Convert UUID to string
@@ -362,7 +362,7 @@ class WorkflowService:
             status="running",
             context=context or {},
             started_at=datetime.utcnow(),
-            tenant_id=get_current_tenant_id(),
+            tenant_id=writer_tenant(self.db),
         )
         
         self.db.add(instance)

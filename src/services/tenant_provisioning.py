@@ -67,8 +67,18 @@ async def provision_signup_tenant(
 async def tenant_for_signup(
     db: AsyncSession, *, owner_user_id: str, owner_email: str, display_name: Optional[str] = None
 ) -> str:
-    """The tenant a new account joins: its own on hosted, the default one otherwise."""
+    """The tenant a new account joins: its own on hosted, the default one otherwise.
+
+    Either way ``db`` and the request are bound to it, so the signup's writes
+    name their tenant rather than lean on a fallback.
+    """
     if not signup_gets_own_tenant():
+        from core.database import bind_session_tenant
+
+        # The connection default is already default-tenant, so the binding
+        # changes nothing at the database for an open transaction.
+        bind_session_tenant(db, DEFAULT_TENANT_ID)
+        set_current_tenant_id(DEFAULT_TENANT_ID)
         return DEFAULT_TENANT_ID
     return await provision_signup_tenant(
         db, owner_user_id=owner_user_id, owner_email=owner_email, display_name=display_name

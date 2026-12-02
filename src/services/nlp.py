@@ -16,7 +16,7 @@ from schemas.workflow import (
     TemplatePreview, WorkflowResponse
 )
 from core.config import get_settings
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import get_current_tenant_id, writer_tenant
 from .workflow import WorkflowService
 from .workflow_template_service import create_workflow_template_service
 from .llm_helpers import get_user_llm_settings, get_system_llm_settings
@@ -357,7 +357,7 @@ class NLPService:
                     
                     workflow = await self._create_workflow_from_nlp(
                         prompt, ai_workflow, generation_method,
-                        tenant_id=context.get('tenant_id') or get_current_tenant_id() if context else get_current_tenant_id(),
+                        tenant_id=context.get('tenant_id') or writer_tenant(self.db) if context else writer_tenant(self.db),
                         context=context, owner_id=user_id
                     )
 
@@ -385,7 +385,7 @@ class NLPService:
                         
                         workflow = await self._create_workflow_from_nlp(
                             prompt, enhanced_workflow, generation_method,
-                            tenant_id=context.get('tenant_id') or get_current_tenant_id() if context else get_current_tenant_id(),
+                            tenant_id=context.get('tenant_id') or writer_tenant(self.db) if context else writer_tenant(self.db),
                             context=context, owner_id=user_id
                         )
                         
@@ -454,7 +454,7 @@ class NLPService:
                 
                 workflow = await self._create_workflow_from_nlp(
                     prompt, template_workflow, generation_method,
-                    tenant_id=context.get('tenant_id') or get_current_tenant_id() if context else get_current_tenant_id(),
+                    tenant_id=context.get('tenant_id') or writer_tenant(self.db) if context else writer_tenant(self.db),
                     context=context, owner_id=user_id
                 )
                 
@@ -1007,7 +1007,7 @@ Return ONLY a single number (the index). Example: 5
         
         # Use tenant context if not provided
         if tenant_id is None:
-            tenant_id = get_current_tenant_id()
+            tenant_id = writer_tenant(self.db)
         
         logger.info(f"Creating workflow with tenant_id: {tenant_id}")
         
@@ -1168,7 +1168,7 @@ Return ONLY a single number (the index). Example: 5
             definition=definition,
             active=True,  # NLP workflows are active by default
             tags=["nlp_generated", generation_method],
-            tenant_id=tenant_id or get_current_tenant_id(),  # Ensure tenant_id is never None
+            tenant_id=tenant_id or writer_tenant(self.db),  # Ensure tenant_id is never None
             run_as_user_id=owner_for(owner_id),
         )
         
@@ -1401,7 +1401,7 @@ Return ONLY a single number (the index). Example: 5
         
         return await self._create_workflow_from_nlp(
             prompt, workflow_config, "intelligent_fallback",
-            tenant_id=context.get('tenant_id') or get_current_tenant_id() if context else get_current_tenant_id(),
+            tenant_id=context.get('tenant_id') or writer_tenant(self.db) if context else writer_tenant(self.db),
             context=context, owner_id=owner_id
         )
     

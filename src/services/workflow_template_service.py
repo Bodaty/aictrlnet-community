@@ -662,7 +662,7 @@ class WorkflowTemplateService:
         
         # First, we need to create a WorkflowDefinition
         from models.community_complete import WorkflowDefinition, WorkflowStatus
-        from core.tenant_context import get_current_tenant_id
+        from core.tenant_context import writer_tenant
         from datetime import datetime
         
         # Merge template metadata with enhancement metadata. The template is a
@@ -674,7 +674,7 @@ class WorkflowTemplateService:
         }
         
         # Create workflow definition with enhanced metadata
-        tenant_id = get_current_tenant_id()
+        tenant_id = writer_tenant(db)
         workflow_def = WorkflowDefinition(
             name=request.name,
             description=request.description or template.description,

@@ -498,10 +498,10 @@ class OnboardingService:
         """Update org LLM settings based on onboarding LLM preference answer."""
         value = answer.get("value", "platform_default")
         try:
-            from core.tenant_context import get_current_tenant_id
+            from core.tenant_context import writer_tenant
             from llm.org_llm_settings import get_org_llm_settings, save_org_llm_settings
 
-            tenant_id = get_current_tenant_id()
+            tenant_id = writer_tenant(self.db)
             settings = await get_org_llm_settings(tenant_id, self.db)
             if not settings:
                 from llm.org_llm_settings import OrgLLMSettings

@@ -13,7 +13,7 @@ import logging
 from core.database import get_db, closing_session
 from core.security import get_current_active_user
 from core.dependencies import get_current_user_safe
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import writer_tenant
 from schemas.workflow import WorkflowResponse, NLPWorkflowResponse, TemplatePreview
 from services.nlp import NLPService
 from services.workflow_identity import ReservedWorkflowName
@@ -52,9 +52,9 @@ async def process_natural_language(
             # If current_user doesn't have tenant_id, check if they have a tenant object
             tenant = current_user.get('tenant')
             if tenant and isinstance(tenant, dict):
-                tenant_id = tenant.get('id') or get_current_tenant_id()
+                tenant_id = tenant.get('id') or writer_tenant(db)
             else:
-                tenant_id = get_current_tenant_id()
+                tenant_id = writer_tenant(db)
         context['tenant_id'] = tenant_id
 
     logger.info(f"NLP endpoint context after tenant_id: {context}")
@@ -129,9 +129,9 @@ async def process_natural_language_stream(
             # If current_user doesn't have tenant_id, check if they have a tenant object
             tenant = current_user.get('tenant')
             if tenant and isinstance(tenant, dict):
-                tenant_id = tenant.get('id') or get_current_tenant_id()
+                tenant_id = tenant.get('id') or writer_tenant(db)
             else:
-                tenant_id = get_current_tenant_id()
+                tenant_id = writer_tenant(db)
         context['tenant_id'] = tenant_id
 
     logger.info(f"NLP endpoint context after tenant_id: {context}")

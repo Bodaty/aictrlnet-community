@@ -9,7 +9,9 @@ This middleware:
 3. Optionally accepts ``X-Tenant-ID`` header — **only** when the caller is
    allow-listed as an internal service (see ``MCP_ALLOW_TENANT_OVERRIDE`` +
    ``MCP_TENANT_OVERRIDE_INTERNAL_CIDRS``)
-4. Falls back to DEFAULT_TENANT_ID for self-hosted mode
+4. Leaves the tenant unset when no principal names one (no bearer, or a
+   bearer we can't verify such as a Google OIDC token). Readers still fall
+   back to DEFAULT_TENANT_ID; writers (``writer_tenant``) refuse to.
 5. Sets the tenant ContextVar for downstream handlers
 6. Clears context after the request (always, even on exceptions)
 
@@ -61,11 +63,11 @@ class TenantMiddleware(BaseHTTPMiddleware):
       1. JWT token claim (most secure — signature verified)
       2. OAuth2 opaque token lookup (Business+ — DB verified)
       3. X-Tenant-ID header (**only when explicitly allowed + from internal CIDR**)
-      4. Default tenant (self-hosted mode)
+      4. None: no principal named a tenant
     """
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        tenant_id = DEFAULT_TENANT_ID
+        tenant_id: Optional[str] = None
         override_source = None  # for debug logging
 
         try:
@@ -92,10 +94,13 @@ class TenantMiddleware(BaseHTTPMiddleware):
                 )
 
         except Exception as e:
-            logger.debug("Could not extract tenant_id, using default: %s", e)
+            logger.debug("Could not extract tenant_id, leaving it unset: %s", e)
 
-        # Set context for this request
-        set_current_tenant_id(tenant_id)
+        # Set context for this request (None = no principal named a tenant)
+        if tenant_id:
+            set_current_tenant_id(tenant_id)
+        else:
+            clear_tenant_context()
         request.state.tenant_id = tenant_id
         if override_source:
             request.state.tenant_override_source = override_source
@@ -103,7 +108,8 @@ class TenantMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
             # Response header for tracing/debug — safe, not authoritative
-            response.headers["X-Tenant-ID"] = tenant_id
+            if tenant_id:
+                response.headers["X-Tenant-ID"] = tenant_id
             return response
         finally:
             clear_tenant_context()
@@ -139,7 +145,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
     # JWT extraction
     # ------------------------------------------------------------------
 
-    def _extract_tenant_from_token(self, token: str) -> str:
+    def _extract_tenant_from_token(self, token: str) -> Optional[str]:
         """Extract tenant_id from a Bearer token.
 
         Handles three token shapes:
@@ -159,7 +165,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
             if settings.ENVIRONMENT == "development":
                 return DEFAULT_TENANT_ID
             logger.error("Dev token used outside development — rejected")
-            return DEFAULT_TENANT_ID
+            return None
 
         # Try JWT first — fast + signature-verified
         try:
@@ -169,10 +175,9 @@ class TenantMiddleware(BaseHTTPMiddleware):
                 algorithms=[settings.ALGORITHM],
                 options={"verify_exp": False},  # full verification in get_current_user
             )
-            tenant_claim = payload.get("tenant_id")
-            if tenant_claim:
-                return tenant_claim
-            return DEFAULT_TENANT_ID
+            # A claimless platform JWT is a legacy self-hosted token: its
+            # principal lives in the default tenant.
+            return payload.get("tenant_id") or DEFAULT_TENANT_ID
         except jwt.PyJWTError as e:
             logger.debug("Not a JWT (%s) — trying OAuth2 path", e)
 
@@ -181,7 +186,9 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if oauth_tenant:
             return oauth_tenant
 
-        return DEFAULT_TENANT_ID
+        # Not ours (e.g. Google's OIDC token on a Cloud Tasks callback): no
+        # principal, so no tenant. The route authenticates the caller itself.
+        return None
 
     def _extract_tenant_from_oauth2(self, token: str) -> Optional[str]:
         """Look up the tenant_id for an OAuth2 opaque access token.

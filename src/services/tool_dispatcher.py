@@ -2152,10 +2152,10 @@ class ToolDispatcher:
             # causing RLS policy violations on INSERT/UPDATE.
             try:
                 from core.database import bind_session_tenant
-                from core.tenant_context import get_current_tenant_id
+                from core.tenant_context import get_tenant_id_or_none
                 # A session already bound to a tenant keeps it; only an unbound one takes
-                # the request's.
-                tenant_id = self.db.info.get("tenant_id") or get_current_tenant_id()
+                # the request's, and a request that names none binds nothing.
+                tenant_id = self.db.info.get("tenant_id") or get_tenant_id_or_none()
                 if tenant_id:
                     bind_session_tenant(self.db, tenant_id)
                     await self.db.execute(
@@ -2742,13 +2742,13 @@ class ToolDispatcher:
             return ToolResult(success=False, error="Workflow execution service not available")
 
         try:
-            from core.tenant_context import get_current_tenant_id
+            from core.tenant_context import writer_tenant
             execution = await workflow_exec_service.create_execution(
                 workflow_id=args['workflow_id'],
                 input_data=args.get('inputs', {}),
                 triggered_by="conversation",
                 trigger_metadata={"user_id": user_id},
-                tenant_id=get_current_tenant_id(),
+                tenant_id=writer_tenant(self.db),
                 user_id=user_id,
             )
 

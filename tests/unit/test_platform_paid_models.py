@@ -151,6 +151,7 @@ async def test_hosted_ai_step_keeps_a_local_adapter(hosted, node, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_bring_my_own_key_answer_does_not_end_the_trial(monkeypatch):
+    from core.tenant_context import TenantContext
     from llm.org_llm_settings import OrgLLMSettings
     from services.onboarding_service import OnboardingService
 
@@ -165,10 +166,9 @@ async def test_the_bring_my_own_key_answer_does_not_end_the_trial(monkeypatch):
 
     monkeypatch.setattr("llm.org_llm_settings.get_org_llm_settings", get_settings)
     monkeypatch.setattr("llm.org_llm_settings.save_org_llm_settings", save_settings)
-    monkeypatch.setattr("core.tenant_context.get_current_tenant_id", lambda: "tenant-a")
-
     service = OnboardingService.__new__(OnboardingService)
     service.db = None
-    await service._apply_llm_preference(None, {"value": "bring_own"})
+    with TenantContext("tenant-a"):  # the signed-in user's tenant
+        await service._apply_llm_preference(None, {"value": "bring_own"})
 
     assert saved["settings"].trial_mode is True

@@ -15,7 +15,7 @@ from datetime import datetime
 import logging
 
 from .config import get_settings
-from .tenant_context import get_current_tenant_id, DEFAULT_TENANT_ID
+from .tenant_context import get_current_tenant_id, get_tenant_id_or_none, DEFAULT_TENANT_ID
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +177,9 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         try:
             # Tenant context for RLS, re-applied at every transaction begin
             # (see bind_session_tenant).
-            tenant_id = get_current_tenant_id()
+            # Only a tenant a principal named: an unattributed request stays
+            # unbound, so writer_tenant() refuses instead of stamping a fallback.
+            tenant_id = get_tenant_id_or_none()
             if tenant_id:
                 bind_session_tenant(session, tenant_id)
             yield session

@@ -1995,14 +1995,14 @@ async def _handle_create_policy(
         raise ToolExecutionError(
             "This tool requires the Business edition or higher"
         ) from exc
-    from core.tenant_context import get_current_tenant_id
+    from core.tenant_context import writer_tenant
 
     # The policies API (AIPolicyCreate.rules) and every reader expect one object;
     # a list stored here made GET /ai-governance/policies fail for the tenant.
     if not isinstance(arguments.get("rules"), dict):
         raise ToolExecutionError("rules must be an object, e.g. {\"toxicity_threshold\": 0.8}")
 
-    tenant_id = get_current_tenant_id() or "default-tenant"
+    tenant_id = writer_tenant(db)
     policy = AIPolicy(
         name=arguments["name"],
         description=arguments.get("description"),
@@ -3303,10 +3303,10 @@ async def _handle_configure_agent_identity(
     # Enterprise audit — best-effort
     try:
         from aictrlnet_enterprise.models.prompt_governance import PromptAuditLog  # type: ignore
-        from core.tenant_context import get_current_tenant_id
+        from core.tenant_context import writer_tenant
         # The caller's tenant, as the REST endpoint does: system agents have no
         # organization, so keying on it left their edits unaudited.
-        tenant_id = get_current_tenant_id() or agent.organization_id
+        tenant_id = writer_tenant(db)
         if tenant_id:
             entry = PromptAuditLog(
                 tenant_id=str(tenant_id),
@@ -3560,7 +3560,9 @@ async def _handle_org_discovery_scan(
         raise ToolExecutionError("Org discovery service unavailable")
 
     request = OrgScanRequest(**{k: arguments[k] for k in ("scan_type", "platforms", "depth") if k in arguments})
-    result = await OrgDiscoveryService(db).start_scan(request, _org_tenant_id(db), user_id=user_id)
+    from core.tenant_context import writer_tenant
+
+    result = await OrgDiscoveryService(db).start_scan(request, writer_tenant(db), user_id=user_id)
     return result.model_dump()
 
 
@@ -4130,12 +4132,12 @@ async def _handle_run_compliance_check(
     try:
         from aictrlnet_enterprise.services.compliance import ComplianceService
         from schemas.compliance import ComplianceCheck
-        from core.tenant_context import get_current_tenant_id
+        from core.tenant_context import writer_tenant
     except Exception:
         return _enterprise_pending("compliance")
 
     svc = ComplianceService(db)
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = writer_tenant(db)
     standards = arguments.get("standards") or ["SOC2"]
     scope = arguments.get("scope") or {}
 
@@ -4542,14 +4544,14 @@ async def _handle_register_mcp_server(
     from sqlalchemy import text
     from sqlalchemy.exc import IntegrityError
 
-    from core.tenant_context import get_current_tenant_id
+    from core.tenant_context import writer_tenant
 
     principal = _principal(caller, user_id)
     server_id = str(uuid.uuid4())
     # The caller's own tenant, not the request's: an OAuth client resolves the
     # request tenant to the client's tenant (mcp-dcr-public for DCR clients),
     # which is a bucket shared by every such client.
-    tenant = principal.tenant_id or get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant = principal.tenant_id or writer_tenant(db)
     transport = arguments.get("transport", "http")
     now = time.time()
 
@@ -5082,7 +5084,7 @@ async def _handle_connect_external_agent(
 ) -> Dict[str, Any]:
     """Register an external agent runtime (BYOA) owned by the caller through
     the runtime gateway — the same registration as POST /runtime/register."""
-    from core.tenant_context import get_current_tenant_id
+    from core.tenant_context import writer_tenant
 
     _ensure_business_sys_path()
     try:  # Business+: the governed gateway, as POST /runtime/register uses
@@ -5094,7 +5096,7 @@ async def _handle_connect_external_agent(
         from schemas.runtime_gateway_basic import RuntimeRegistrationRequest
         from services.runtime_audit_service import RuntimeAuditService as Service
 
-    tenant_id = (getattr(db, "info", None) or {}).get("tenant_id") or get_current_tenant_id()
+    tenant_id = writer_tenant(db)
     config = {k: arguments[k] for k in ("endpoint", "credentials_ref") if arguments.get(k)}
     registered = await Service(db).register_runtime(
         RuntimeRegistrationRequest(
@@ -5863,10 +5865,10 @@ async def _handle_create_sla(
 ) -> Dict[str, Any]:
     import uuid
     from sqlalchemy import text
-    from core.tenant_context import get_current_tenant_id
+    from core.tenant_context import writer_tenant
 
     sla_id = str(uuid.uuid4())
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = writer_tenant(db)
     try:
         await db.execute(
             text(
@@ -6141,10 +6143,10 @@ async def _handle_create_role(
 ) -> Dict[str, Any]:
     import uuid
     from sqlalchemy import text
-    from core.tenant_context import get_current_tenant_id
+    from core.tenant_context import writer_tenant
 
     role_id = str(uuid.uuid4())
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = writer_tenant(db)
     await _require_role_admin(db, user_id, tenant_id)
     try:
         await db.execute(
@@ -6175,9 +6177,9 @@ async def _handle_grant_role(
 ) -> Dict[str, Any]:
     import uuid
     from sqlalchemy import text
-    from core.tenant_context import get_current_tenant_id
+    from core.tenant_context import writer_tenant
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = writer_tenant(db)
     await _require_role_admin(db, user_id, tenant_id)
     try:
         await db.execute(

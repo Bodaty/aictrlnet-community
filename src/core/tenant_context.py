@@ -74,6 +74,35 @@ def get_tenant_id_or_none() -> Optional[str]:
     return _current_tenant_id.get()
 
 
+class WriterTenantUnbound(RuntimeError):
+    """A writer was about to stamp a row's tenant, but nothing chose one.
+
+    Neither the session nor the request context names a tenant. That is a code
+    path that lost its tenant, not a caller mistake, so it surfaces as a 500.
+    """
+
+
+def writer_tenant(session=None) -> str:
+    """The tenant a writer stamps on a new row. Never a fallback.
+
+    The session's binding (``bind_session_tenant``) wins, because it is what RLS
+    checks for that session; then the request context. ``default-tenant`` counts
+    only when a principal or a binding put it there.
+    """
+    if session is not None:
+        bound = session.info.get("tenant_id")
+        if bound:
+            return bound
+    tenant_id = _current_tenant_id.get()
+    if tenant_id:
+        return tenant_id
+    raise WriterTenantUnbound(
+        "No tenant is bound to this session or request; refusing to stamp a row "
+        "with a fallback tenant. Bind one (tenant_session, bind_session_tenant or "
+        "TenantContext) before writing."
+    )
+
+
 class TenantContext:
     """Context manager for tenant scoping.
 
@@ -116,5 +145,7 @@ __all__ = [
     "set_current_tenant_id",
     "clear_tenant_context",
     "get_tenant_id_or_none",
+    "writer_tenant",
+    "WriterTenantUnbound",
     "TenantContext",
 ]

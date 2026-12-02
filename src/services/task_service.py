@@ -10,7 +10,7 @@ import logging
 
 from models.community_complete import Task, TaskStatus
 from core.exceptions import ValidationError, NotFoundError
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import writer_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ class TaskService:
             description=description,
             status=TaskStatus.PENDING,
             task_metadata=metadata or {},
-            tenant_id=get_current_tenant_id()
+            tenant_id=writer_tenant(self.db)
         )
 
         self.db.add(task)

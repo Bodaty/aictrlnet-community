@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db, session_tenant
+from core.tenant_context import writer_tenant
 
 logger = logging.getLogger(__name__)
 from core.security import get_current_active_user
@@ -91,7 +92,7 @@ async def assess_data_quality(
     except (ValueError, TypeError):
         # Use default UUID if user_id is invalid
         user_id = UUID('00000000-0000-0000-0000-000000000000')
-    tenant_id = session_tenant(db)
+    tenant_id = writer_tenant(db)
     edition = user_dict.get('edition', 'community')
     
     try:
@@ -197,7 +198,7 @@ async def create_quality_rule(
     except (ValueError, TypeError):
         # Use default UUID if user_id is invalid
         user_id = UUID('00000000-0000-0000-0000-000000000000')
-    tenant_id = session_tenant(db)
+    tenant_id = writer_tenant(db)
     edition = user_dict.get('edition', 'community')
     
     # Check if dimension is available in edition

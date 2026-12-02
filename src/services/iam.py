@@ -10,7 +10,8 @@ import uuid
 import asyncio
 import logging
 
-from core.database import bind_session_tenant, session_tenant
+from core.database import bind_session_tenant
+from core.tenant_context import writer_tenant
 from core.iam_access import IAMCaller
 from models.iam import (
     IAMAgent, IAMMessage, IAMSession, IAMEventLog, IAMMetric,
@@ -151,7 +152,7 @@ class IAMService:
         if not system and not owner:
             raise ValueError("An IAM agent needs an owner, or must be created as a system agent")
 
-        tenant_id = session_tenant(self.db)
+        tenant_id = writer_tenant(self.db)
         if await self._name_taken(tenant_id, owner, agent_data.name):
             raise ValueError("An IAM agent with this name already exists")
 
@@ -808,7 +809,7 @@ class IAMService:
         # unit of work could insert it first; write them before it.
         await self.db.flush()
         event = IAMEventLog(
-            tenant_id=tenant_id or session_tenant(self.db),
+            tenant_id=tenant_id or writer_tenant(self.db),
             event_type=event_type,
             event_data=event_data,
             agent_id=agent_id,

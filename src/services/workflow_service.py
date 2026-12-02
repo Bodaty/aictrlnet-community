@@ -10,7 +10,7 @@ import logging
 from models.community_complete import WorkflowDefinition as Workflow
 from models.workflow_execution import WorkflowExecution
 from core.exceptions import ValidationError, NotFoundError
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import get_current_tenant_id, writer_tenant
 from services.managed_workflows import keep_marker, refuse_managed_change
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class WorkflowService:
         from services.workflow_identity import check_workflow_name
 
         check_workflow_name(name, actor_is_admin)
-        tenant_id = get_current_tenant_id()
+        tenant_id = writer_tenant(self.db)
         # WorkflowDefinition has no `status` column — liveness is `active: bool` —
         # and its JSON `metadata` column is exposed as `workflow_metadata` because
         # `metadata` is reserved by SQLAlchemy's declarative base. Passing either
@@ -118,7 +118,7 @@ class WorkflowService:
             workflow_id=workflow_id,
             input_data=input_data or {},
             triggered_by="api",
-            tenant_id=get_current_tenant_id(),
+            tenant_id=writer_tenant(self.db),
             user_id=user_id,
         )
         result = await exec_service.start_execution(execution.id)

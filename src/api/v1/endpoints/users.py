@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 from core.database import get_db
 from core.security import get_current_active_user, get_password_hash
 from core.dependencies import EDITION_RANK, get_current_user_safe, require_superuser
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import writer_tenant
 from core.enforcement_dependency import enforce_user_limit
 from models.user import User
 from models.subscription import Subscription, SubscriptionPlan, SubscriptionStatus
@@ -682,7 +682,7 @@ async def create_user(
         # The creating request's tenant ("default-tenant" when self-hosted).
         # NULL was refused by row-level security on `users`, so this endpoint
         # answered 500 on every edition.
-        tenant_id=get_current_tenant_id(),
+        tenant_id=writer_tenant(db),
     )
     
     db.add(user)

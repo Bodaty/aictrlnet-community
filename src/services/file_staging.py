@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 from core.config import get_settings
-from core.tenant_context import get_current_tenant_id
+from core.tenant_context import writer_tenant
 from sqlalchemy import delete, select, text
 
 from models.staged_file import StagedFile
@@ -141,7 +141,7 @@ async def stage_upload(
         await AuditService.audit_file_upload(
             db=db,
             user_id=str(user_id),
-            tenant_id=get_current_tenant_id(),
+            tenant_id=writer_tenant(db),
             file_metadata={"filename": safe_filename, "content_type": content_type, "file_size": len(contents)},
         )
     except ImportError:
@@ -189,7 +189,7 @@ async def stage_upload(
                 },
                 triggered_by="file_upload",
                 trigger_metadata={"file_id": str(file_id), "user_id": str(user_id)},
-                tenant_id=get_current_tenant_id(),
+                tenant_id=writer_tenant(db),
                 user_id=str(user_id),
             )
             execution_id = str(execution.id)
