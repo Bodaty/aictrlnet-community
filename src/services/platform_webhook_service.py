@@ -13,11 +13,12 @@ import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
-from core.database import get_db
-from core.config import get_settings
+from core.database import get_db, get_session_maker
+from core.tenant_binding import bind_request_tenant
 from models.platform_integration import (
     PlatformWebhook, 
     PlatformWebhookDelivery,
+    PlatformWebhookEvent,
     PlatformExecution,
     PlatformType
 )
@@ -32,6 +33,11 @@ logger = logging.getLogger(__name__)
 
 class WebhookVerificationError(Exception):
     """Raised when webhook verification fails"""
+    pass
+
+
+class WebhookTenantConflictError(Exception):
+    """Raised when webhooks of more than one tenant verify the same inbound event"""
     pass
 
 
@@ -342,42 +348,50 @@ class PlatformWebhookService:
         body: bytes
     ) -> Dict[str, Any]:
         """Process incoming webhook from platform"""
+        # The route hands over the API schema's PlatformType; the handlers are keyed by the
+        # model's, and members of the two enums never compare equal.
+        platform = PlatformType(getattr(platform, "value", platform))
         handler = self.handlers.get(platform)
         if not handler:
             raise ValueError(f"No handler for platform {platform.value}")
 
-        # Signature verification (2I): a forged event must not be able to flip
-        # execution status or fan out webhooks. Verify the HMAC against the
-        # registered secret(s) for this platform BEFORE parsing/acting.
-        secrets = (await self.db.execute(
-            select(PlatformWebhook.secret).where(
-                PlatformWebhook.platform == platform.value,
-                PlatformWebhook.is_active == True,  # noqa: E712
-                PlatformWebhook.secret.isnot(None),
-            )
-        )).scalars().all()
-        verified = False
-        for secret in secrets:
+        # An inbound event names no tenant. It belongs to the tenant of the webhook whose
+        # secret verifies it, so the secrets are read on a session that sees every tenant's
+        # webhooks; the rest of the request then runs as that tenant, and the execution it
+        # updates and the webhooks it fans out to are that tenant's only. A forged or
+        # unsigned event is refused, in every environment.
+        async with get_session_maker()() as admin:
+            admin.info["is_admin"] = True
+            candidates = (await admin.execute(
+                select(PlatformWebhook.id, PlatformWebhook.tenant_id, PlatformWebhook.secret).where(
+                    PlatformWebhook.platform == platform.value,
+                    PlatformWebhook.is_active == True,  # noqa: E712
+                    PlatformWebhook.webhook_url != "incoming",
+                    PlatformWebhook.secret.isnot(None),
+                )
+            )).all()
+        verified = []
+        for webhook_id, tenant_id, secret in candidates:
             try:
                 if secret and await handler.verify_signature(headers, body, secret):
-                    verified = True
-                    break
+                    verified.append((webhook_id, tenant_id))
             except NotImplementedError:
-                # Handler has no signature scheme — cannot verify this platform.
-                break
+                break  # the platform has no signature scheme: nothing can verify it
         if not verified:
-            settings = get_settings()
-            deploy = settings.ENVIRONMENT.lower() in {"production", "prod", "staging", "stage"}
-            # Fail closed in a deployment, or whenever a secret IS configured
-            # (a configured secret means signatures are expected).
-            if deploy or secrets:
-                raise WebhookVerificationError(
-                    f"invalid or missing signature for {platform.value} webhook"
-                )
-            logger.warning(
-                "Processing UNVERIFIED %s webhook (no secret configured; dev only)",
-                platform.value,
+            raise WebhookVerificationError(
+                f"invalid or missing signature for {platform.value} webhook"
             )
+        tenants = {tenant_id for _, tenant_id in verified}
+        if len(tenants) > 1:
+            logger.error(
+                "Inbound %s event verified by webhooks of %d tenants (%s); refused",
+                platform.value, len(tenants), ", ".join(str(w) for w, _ in verified),
+            )
+            raise WebhookTenantConflictError(
+                f"{platform.value} event verified by webhooks of more than one tenant"
+            )
+        webhook_id, tenant_id = verified[0]
+        await bind_request_tenant(self.db, tenant_id)
 
         # Parse body
         try:
@@ -389,14 +403,13 @@ class PlatformWebhookService:
         event = await handler.parse_event(headers, body_data)
         event_type = await handler.get_event_type(event)
         
-        # Store webhook event
-        webhook_event = PlatformWebhook(
+        # Store the event as the verifying webhook's (it used to be written into
+        # platform_webhooks with columns that table doesn't have, which raised TypeError).
+        webhook_event = PlatformWebhookEvent(
+            webhook_id=webhook_id,
             platform=platform.value,
-            webhook_url="incoming",  # This is an incoming webhook
             event_type=event_type.value,
             event_data=body_data,
-            headers=dict(headers),
-            is_active=True
         )
         
         self.db.add(webhook_event)

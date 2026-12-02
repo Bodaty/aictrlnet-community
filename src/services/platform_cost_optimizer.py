@@ -293,15 +293,10 @@ class PlatformCostOptimizer:
         }
     
     async def _get_user_platforms(self, user_id: str) -> List[PlatformType]:
-        """Get platforms with active credentials for user"""
+        """Platforms the user holds a credential for (credentials have no active flag)."""
         result = await self.db.execute(
             select(PlatformCredential.platform)
-            .where(
-                and_(
-                    PlatformCredential.user_id == user_id,
-                    PlatformCredential.is_active == True
-                )
-            )
+            .where(PlatformCredential.user_id == user_id)
             .distinct()
         )
         

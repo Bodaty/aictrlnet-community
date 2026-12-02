@@ -295,9 +295,14 @@ class PlatformCredentialService:
     async def create_credential(
         self,
         user_id: str,
-        credential_data: PlatformCredentialCreate
+        credential_data: PlatformCredentialCreate,
+        tenant_id: Optional[str] = None,
     ) -> PlatformCredentialResponse:
-        """Create a new platform credential"""
+        """Create a new platform credential.
+
+        A caller that knows the owning tenant passes it; otherwise the row takes the
+        session's bound tenant (the column default), as a request's does.
+        """
         # Encrypt the credential data
         if isinstance(self.backend, DatabaseBackend):
             encrypted_data = self.backend._encrypt_data(credential_data.credentials)
@@ -315,7 +320,9 @@ class PlatformCredentialService:
             is_shared=credential_data.is_shared,
             config_metadata=credential_data.config_metadata
         )
-        
+        if tenant_id is not None:
+            db_credential.tenant_id = tenant_id
+
         self.db.add(db_credential)
         await self.db.commit()
         await self.db.refresh(db_credential)

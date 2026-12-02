@@ -96,6 +96,7 @@ from .platform_integration import (
     PlatformAdapter,
     PlatformHealth,
     PlatformWebhook,
+    PlatformWebhookEvent,
     PlatformType,
     AuthMethod,
 )
@@ -200,6 +201,7 @@ __all__ = [
     "PlatformAdapter",
     "PlatformHealth",
     "PlatformWebhook",
+    "PlatformWebhookEvent",
     "PlatformType",
     "AuthMethod",
     # Workflow Template models

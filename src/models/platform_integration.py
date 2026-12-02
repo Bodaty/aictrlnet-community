@@ -1,6 +1,6 @@
 """Platform Integration models for Community Edition"""
 from sqlalchemy import Column, String, Integer, JSON, Text, DateTime, Boolean, Enum as SQLEnum, ForeignKey, \
-    Numeric, CheckConstraint, Index, text
+    Numeric, CheckConstraint, Index, text, FetchedValue
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
@@ -43,6 +43,8 @@ class PlatformCredential(Base):
     
     # Access control
     user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    # The owning tenant: the session's when written (forced row-level security, pl1rl2fo3rc4).
+    tenant_id = Column(String, FetchedValue(), nullable=False)
     is_shared = Column(Boolean, default=False)
     
     # Metadata
@@ -80,6 +82,8 @@ class PlatformExecution(Base):
     
     # Credentials used
     credential_id = Column(Integer, ForeignKey("platform_credentials.id"))
+    # The credential's tenant, copied by a trigger (forced row-level security, pl1rl2fo3rc4).
+    tenant_id = Column(String, FetchedValue(), nullable=False)
     
     # Execution data
     input_data = Column(JSON, default=dict)
@@ -174,6 +178,8 @@ class PlatformWebhook(Base):
     secret = Column(String(255), nullable=False)
     events = Column(JSON, default=list)  # List of event types to subscribe to
     user_id = Column(String(36), ForeignKey("users.id"), nullable=True)
+    # The owning tenant: the session's when written (forced row-level security, pl1rl2fo3rc4).
+    tenant_id = Column(String, FetchedValue(), nullable=False)
     
     is_active = Column(Boolean, default=True)
     verified = Column(Boolean, default=False)
@@ -204,6 +210,8 @@ class PlatformWebhookDelivery(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     webhook_id = Column(Integer, ForeignKey("platform_webhooks.id"), nullable=False, index=True)
+    # The webhook's tenant, copied by a trigger (forced row-level security, pl1rl2fo3rc4).
+    tenant_id = Column(String, FetchedValue(), nullable=False)
     
     event_type = Column(String(50), nullable=False)
     payload = Column(JSON, nullable=False)
@@ -251,3 +259,20 @@ class PlatformBudgetAlert(Base):
         Index("uq_platform_budget_alerts_active_user", "tenant_id", "user_id", unique=True,
               postgresql_where=text("is_active")),
     )
+
+
+class PlatformWebhookEvent(Base):
+    """An inbound platform event, stored as the tenant of the webhook whose secret verified it."""
+    __tablename__ = "platform_webhook_events"
+
+    id = Column(Integer, primary_key=True)
+    # The webhook's tenant, copied by a trigger (forced row-level security, pl1rl2fo3rc4).
+    tenant_id = Column(String, FetchedValue(), nullable=False)
+    webhook_id = Column(Integer, ForeignKey("platform_webhooks.id", ondelete="CASCADE"), nullable=False)
+    platform = Column(String(50), nullable=False)
+    event_type = Column(String(50), nullable=False)
+    event_data = Column(JSON, nullable=False)
+    received_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<PlatformWebhookEvent {self.id}: {self.platform} {self.event_type}>"

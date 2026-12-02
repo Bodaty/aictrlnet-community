@@ -56,7 +56,7 @@ from models.workflow_execution import (
 from models.usage_metrics import UsageMetric as BasicUsageMetric, UsageLimit
 from models.platform_integration import (
     PlatformCredential, PlatformExecution, PlatformAdapter,
-    PlatformHealth, PlatformWebhook
+    PlatformHealth, PlatformWebhook, PlatformWebhookEvent
 )
 
 # this is the Alembic Config object, which provides

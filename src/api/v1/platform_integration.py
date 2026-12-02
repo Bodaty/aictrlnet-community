@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
-from core.database import get_db
+from core.database import get_db, get_session_maker
 from core.authz import require_tenant
 from core.cache import get_cache
 from core.dependencies import get_current_user_safe
@@ -692,13 +692,15 @@ async def get_platform_usage(
         )
 
     try:
-        tracker = PlatformUsageTracker(db)
+        # An operator's view of every tenant: read on an admin session, since the
+        # request's session sees only the superuser's own tenant.
         start_date = datetime.utcnow() - timedelta(days=days)
-
-        usage = await tracker.get_platform_usage(
-            platform=platform,
-            start_date=start_date
-        )
+        async with get_session_maker()() as admin:
+            admin.info["is_admin"] = True
+            usage = await PlatformUsageTracker(admin).get_platform_usage(
+                platform=platform,
+                start_date=start_date
+            )
 
         return usage
     except Exception as e:
@@ -775,9 +777,15 @@ async def get_cost_summary(
 async def get_trending_workflows(
     platform: Optional[PlatformType] = None,
     limit: int = Query(10, ge=1, le=50),
+    current_user = Depends(get_current_user_safe),
     db: AsyncSession = Depends(get_db)
 ):
-    """Get trending workflows across platforms"""
+    """Trending workflows across platforms, in the caller's tenant (row-level security)."""
+    if not current_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required"
+        )
     try:
         tracker = PlatformUsageTracker(db)
 
@@ -1630,7 +1638,7 @@ async def receive_platform_webhook(
 
     webhook_service = PlatformWebhookService(db)
 
-    from services.platform_webhook_service import WebhookVerificationError
+    from services.platform_webhook_service import WebhookTenantConflictError, WebhookVerificationError
 
     # Transport-sourced headers (lower-cased to match handler lookups) and the
     # exact raw body bytes the provider signed.
@@ -1649,6 +1657,9 @@ async def receive_platform_webhook(
     except WebhookVerificationError as e:
         # Forged / unsigned inbound webhook — reject.
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except WebhookTenantConflictError as e:
+        # Webhooks of two tenants verify it: picking one would hand one tenant's event to another.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
