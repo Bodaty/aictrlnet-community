@@ -292,6 +292,7 @@ async def _heartbeat(tenant_id: str, job_id: str, owner: str) -> None:
 async def _run(dispatcher_cls, edition, tenant_id: str, job_id: str, owner: str, tool_name: str,
                arguments: Dict[str, Any], user_id: str, context: Dict[str, Any]) -> None:
     from fastapi.encoders import jsonable_encoder
+    from core.tenant_context import TenantContext
 
     beat = asyncio.get_running_loop().create_task(_heartbeat(tenant_id, job_id, owner))
     success, data, error = False, None, None
@@ -299,9 +300,14 @@ async def _run(dispatcher_cls, edition, tenant_id: str, job_id: str, owner: str,
         async with _limit():
             db = await _bound_session(tenant_id)
             try:
-                result = await asyncio.wait_for(
-                    dispatcher_cls(db, edition).invoke(tool_name, arguments, user_id, context), timeout=max_s()
-                )
+                # The tool runs as the job's tenant. A Cloud Tasks callback's own request
+                # tenant is the default one (Google's token is not a platform token), and
+                # writers stamp the request tenant.
+                with TenantContext(tenant_id):
+                    result = await asyncio.wait_for(
+                        dispatcher_cls(db, edition).invoke(tool_name, arguments, user_id, context),
+                        timeout=max_s(),
+                    )
                 data = jsonable_encoder(result.data or {})
                 # A service_error carries a raw exception text: logged by the dispatcher, not kept.
                 error = _UNEXPECTED if result.error_type == "service_error" else result.error

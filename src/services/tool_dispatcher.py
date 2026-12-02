@@ -2153,7 +2153,9 @@ class ToolDispatcher:
             try:
                 from core.database import bind_session_tenant
                 from core.tenant_context import get_current_tenant_id
-                tenant_id = get_current_tenant_id()
+                # A session already bound to a tenant keeps it; only an unbound one takes
+                # the request's.
+                tenant_id = self.db.info.get("tenant_id") or get_current_tenant_id()
                 if tenant_id:
                     bind_session_tenant(self.db, tenant_id)
                     await self.db.execute(
