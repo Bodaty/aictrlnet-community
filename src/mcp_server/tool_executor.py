@@ -5244,48 +5244,91 @@ async def _handle_sync_public_marketplace_updates(
 
 
 async def _execute_platform(
-    adapter_module: str,
-    adapter_class: str,
+    platform: str,
     db: AsyncSession,
     user_id: str,
     credential_id: str,
     target_id: str,
     input_data: Optional[Dict[str, Any]] = None,
     id_field: str = "workflow_id",
+    tool: str = "",
 ) -> Dict[str, Any]:
-    """Shared platform-execution path — loads credential, instantiates
-    adapter, calls execute."""
-    # Load credential via CredentialService
-    try:
-        from core.services.credential_service import CredentialService
-        cred_svc = CredentialService(db) if hasattr(CredentialService, "__init__") else CredentialService()
-        # Platform name is the module slug before _adapter
-        platform = adapter_module.split(".")[-1].replace("_adapter", "")
-        creds = await cred_svc.get_credentials(platform, credential_id)
-    except Exception as e:
-        raise ToolExecutionError(f"Could not load credential {credential_id}: {e}") from e
+    """Run ``target_id`` on an automation platform with the caller's stored credential.
 
-    # Instantiate adapter
-    try:
-        import importlib
-        mod = importlib.import_module(adapter_module)
-        AdapterCls = getattr(mod, adapter_class)
-        adapter = AdapterCls(credentials=creds)
-    except Exception as e:
-        return {"status": "feature_pending", "available": False, "message": str(e)}
+    The same path as the REST execute endpoint and the platform workflow node: the
+    credential is the caller's row in platform_credentials (tenant-scoped by RLS),
+    the adapter comes from the platform registry, and the call is recorded in
+    platform_executions.
+    """
+    import uuid
+    from datetime import datetime
 
-    execute = getattr(adapter, "execute_workflow", None) or getattr(adapter, "execute", None)
-    if not execute:
-        return {"status": "feature_pending", "available": False}
+    from models.platform_integration import PlatformExecution
+    # The adapters register under the schemas enum; models.PlatformType never equals it.
+    from schemas.platform_integration import PlatformType
+    from services.platform_adapters import ExecutionRequest, PlatformAdapterService
+    from services.platform_credential_service import PlatformCredentialService
+
+    platform_type = PlatformType(platform)
+    credentials = PlatformCredentialService(db)
+    stored = None
+    if str(credential_id).isdigit():
+        stored = await credentials.get_credential(int(credential_id), user_id)
+    if stored is None:
+        raise ToolExecutionError(f"Credential {credential_id} not found for this user")
+    stored_platform = getattr(stored.platform, "value", stored.platform)
+    if stored_platform != platform:
+        raise ToolExecutionError(
+            f"Credential {credential_id} is a {stored_platform} credential, not {platform}")
+    credential_data = await credentials.get_credential_data(int(credential_id), user_id)
+    if not credential_data:
+        raise ToolExecutionError(f"Credential {credential_id} has no stored secret")
+
+    adapter = PlatformAdapterService(db).get_adapter_instance(platform_type)
+    if adapter is None:
+        raise ToolExecutionError(f"No adapter registered for {platform}")
+
+    input_data = input_data or {}
+    record = PlatformExecution(
+        workflow_id=f"mcp:{tool or platform}",
+        node_id=tool or platform,
+        execution_id=f"mcp-{uuid.uuid4()}",
+        platform=platform,
+        external_workflow_id=target_id,
+        credential_id=int(credential_id),
+        input_data=input_data,
+        status="running",
+        started_at=datetime.utcnow(),
+    )
+    db.add(record)
+    await db.commit()
 
     try:
-        result = await execute(target_id, input_data or {})
+        response = await adapter.execute_workflow(
+            credential_data, ExecutionRequest(workflow_id=target_id, input_data=input_data))
     except Exception as e:
+        record.status = "failed"
+        record.error_data = {"error": str(e)}
+        record.completed_at = datetime.utcnow()
+        await db.commit()
         raise ToolExecutionError(f"Platform execution failed: {e}") from e
+
+    status = getattr(response.status, "value", response.status)
+    record.external_execution_id = response.execution_id
+    record.status = status
+    record.output_data = response.output_data
+    record.error_data = {"error": response.error} if response.error else None
+    record.completed_at = response.completed_at or datetime.utcnow()
+    record.duration_ms = response.duration_ms
+    record.estimated_cost = response.cost_estimate or 0
+    await db.commit()
 
     return {
         id_field: target_id,
-        "result": _pa_dump(result) if hasattr(result, "model_dump") or isinstance(result, dict) else str(result),
+        "execution_id": response.execution_id,
+        "status": status,
+        "output_data": response.output_data,
+        "error": response.error,
     }
 
 
@@ -5293,10 +5336,9 @@ async def _handle_execute_n8n_workflow(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     return await _execute_platform(
-        "services.platform_adapters.n8n_adapter", "N8nAdapter",
-        db, user_id,
+        "n8n", db, user_id,
         arguments["credential_id"], arguments["workflow_id"],
-        arguments.get("input_data"), id_field="workflow_id",
+        arguments.get("input_data"), id_field="workflow_id", tool="execute_n8n_workflow",
     )
 
 
@@ -5304,10 +5346,9 @@ async def _handle_execute_zapier_zap(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     return await _execute_platform(
-        "services.platform_adapters.zapier_adapter", "ZapierAdapter",
-        db, user_id,
+        "zapier", db, user_id,
         arguments["credential_id"], arguments["zap_id"],
-        arguments.get("input_data"), id_field="zap_id",
+        arguments.get("input_data"), id_field="zap_id", tool="execute_zapier_zap",
     )
 
 
@@ -5315,10 +5356,9 @@ async def _handle_execute_make_scenario(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     return await _execute_platform(
-        "services.platform_adapters.make_adapter", "MakeAdapter",
-        db, user_id,
+        "make", db, user_id,
         arguments["credential_id"], arguments["scenario_id"],
-        arguments.get("input_data"), id_field="scenario_id",
+        arguments.get("input_data"), id_field="scenario_id", tool="execute_make_scenario",
     )
 
 
@@ -5326,10 +5366,9 @@ async def _handle_execute_power_automate_flow(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     return await _execute_platform(
-        "services.platform_adapters.power_automate_adapter", "PowerAutomateAdapter",
-        db, user_id,
+        "power_automate", db, user_id,
         arguments["credential_id"], arguments["flow_id"],
-        arguments.get("input_data"), id_field="flow_id",
+        arguments.get("input_data"), id_field="flow_id", tool="execute_power_automate_flow",
     )
 
 

@@ -317,6 +317,14 @@ class CredentialService:
     """
     
     def __init__(self, config: Dict[str, Any]):
+        if not isinstance(config, dict):
+            # A session passed here used to reach the backend lookup as a coroutine
+            # ("Unknown credential backend: <coroutine ...>"). A tenant's platform
+            # credentials are PlatformCredentialService(db)'s; this is deployment-wide.
+            raise TypeError(
+                f"CredentialService takes a config dict, not {type(config).__name__}; "
+                "use get_credential_service() for the deployment's, or "
+                "PlatformCredentialService(db) for a tenant's platform credentials")
         self.config = config
         self.backend_type = config.get('credential_backend', 'environment')
         self.backend = self._initialize_backend()
