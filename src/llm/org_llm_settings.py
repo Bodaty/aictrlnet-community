@@ -52,7 +52,7 @@ class OrgLLMSettings(BaseModel):
     # API key references — maps provider name to credential ID (not raw keys)
     api_key_refs: Dict[str, str] = Field(
         default_factory=dict,
-        description="Maps provider -> credential_id from OrganizationAPIKey table"
+        description="Maps provider -> the id of the tenant's credential (adapter_configs) holding its key"
     )
 
     # Provider whitelist (empty = all allowed)

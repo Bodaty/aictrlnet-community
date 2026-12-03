@@ -323,6 +323,8 @@ class LLMService:
         org_settings: Optional[Any] = None,
         think: Optional[bool] = None,
         tenant_id: Optional[str] = None,
+        credential_id: Optional[str] = None,
+        agent_name: Optional[str] = None,
     ) -> LLMResponse:
         """
         Generate text using the best available LLM.
@@ -355,6 +357,8 @@ class LLMService:
             cache_key: Cache key for response caching
             context: Additional context (e.g., MCP preferences)
             org_settings: Org's LLM preferences (duck-typed OrgLLMSettings)
+            credential_id: An agent's own credential of the tenant, which pays first; one that
+                can't pay raises llm.org_keys.AgentCredentialUnavailable naming ``agent_name``
 
         Returns:
             LLMResponse with generated text and metadata
@@ -378,6 +382,8 @@ class LLMService:
             context=context,
             org_settings=org_settings,
             tenant_id=_call_tenant(tenant_id),
+            credential_id=credential_id,
+            agent_name=agent_name,
         )
         
         # Check cache

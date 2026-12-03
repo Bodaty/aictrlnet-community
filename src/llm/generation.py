@@ -236,7 +236,8 @@ class LLMGenerationEngine:
             response.provider = provider
             response.tier = tier
         # A fallback is always a local model (Ollama or vLLM), never a platform cloud key.
-        response.metadata["paid_by"] = "local" if fallback_used else ("org" if org_key else "platform")
+        response.metadata["paid_by"] = ("local" if fallback_used else "agent" if request.credential_id
+                                        else "org" if org_key else "platform")
         response.response_time = (datetime.utcnow() - start_time).total_seconds()
         response.cost = self._calculate_cost(response.model_used, response.tokens_used)
 
@@ -247,17 +248,23 @@ class LLMGenerationEngine:
     
     async def select_route(self, request: LLMRequest) -> Tuple[str, ModelTier, Optional[str]]:
         """The model for the request (see _choose_model) and the organisation's own key for its
-        provider (llm.org_keys.org_api_key), or None when the platform pays.
+        provider (llm.org_keys.org_api_key), or None when the platform pays. An agent's own
+        credential (``request.credential_id``) pays first and keeps the model; one that can't pay
+        raises AgentCredentialUnavailable, and nothing else pays instead.
 
         A call the platform pays for is limited on hosted to what the platform's credentials may
         run (llm.tier_resolver.platform_allowed_model); a call on the organisation's own key keeps
         its model. The key is returned to the caller that builds the client, never stored on the
         request.
         """
-        from llm.org_keys import org_api_key
+        from llm.org_keys import credential_api_key, org_api_key
         from llm.tier_resolver import platform_allowed_model
 
         model, tier = await self._choose_model(request)
+        if request.credential_id:
+            key = await credential_api_key(request.tenant_id, request.credential_id,
+                                           get_provider_from_model(model).value, request.agent_name)
+            return model, tier, key
         org_key = await org_api_key(get_provider_from_model(model).value, request.tenant_id)
         if org_key:
             return model, tier, org_key

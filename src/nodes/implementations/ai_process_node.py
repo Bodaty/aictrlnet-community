@@ -251,6 +251,8 @@ class AIProcessNode(BaseNode):
             tenant_id = get_current_tenant_id()
         self._org_llm_settings_cache = None
         self._resolved_adapter_id = None
+        self._ai_credential_id = None
+        self._ai_agent_id = None
 
         # Content by reference: the step's text and images come from a resolver and
         # its output goes to a sink, so neither enters run history. A step of a
@@ -276,6 +278,17 @@ class AIProcessNode(BaseNode):
                 f"'input_ref' and 'output_sink'."
             )
 
+        # A step that names an agent and no model of its own runs on the agent's model, through
+        # that model's provider's adapter, and pays with the agent's own credential when an
+        # administrator set one (one that can't pay fails the step). A step's own model wins.
+        agent_model, agent_key = await self._agent_route(tenant_id)
+        if agent_model:
+            from llm.model_selection import get_provider_from_model
+            from llm.org_llm_settings import org_key_adapter
+
+            agent_provider = get_provider_from_model(agent_model).value
+            adapter_id = org_key_adapter(agent_provider) or agent_provider
+
         if not adapter_id:
             # Try org-level LLM settings before falling back to system default
             adapter_id = await self._resolve_org_adapter(tenant_id)
@@ -284,8 +297,13 @@ class AIProcessNode(BaseNode):
             # No org setting — use system default LLM
             adapter_id = await self._auto_select_adapter(ai_task)
 
-        # Trial restriction: override node-specific adapter to system default
-        adapter_id = await self._enforce_trial_restriction(adapter_id, tenant_id)
+        # Trial restriction: override node-specific adapter to system default. An agent's own
+        # credential is the tenant's own key, so it is never overridden.
+        if not agent_key:
+            chosen_adapter = adapter_id
+            adapter_id = await self._enforce_trial_restriction(adapter_id, tenant_id)
+            if adapter_id != chosen_adapter:
+                agent_model = None  # the system adapter runs its own default, not the agent's model
 
         # Local test gates: every AI node answers from the script (llm/scripted.py).
         from llm.scripted import scripted_mode
@@ -309,9 +327,12 @@ class AIProcessNode(BaseNode):
         # (shared) row explicitly and never returns another tenant's row, so
         # one org's LLM key can't leak to another. context["tenant_id"] is
         # threaded into every node by the workflow runtime.
-        credentials = await get_adapter_credentials_for_tenant(
-            adapter_id, tenant_id, resolve_send_fallback_user(context)
-        ) or {}
+        if agent_key:
+            credentials = {"api_key": agent_key}
+        else:
+            credentials = await get_adapter_credentials_for_tenant(
+                adapter_id, tenant_id, resolve_send_fallback_user(context)
+            ) or {}
 
         # Create adapter instance with proper config + credentials.
         # Propagate the node's "timeout" so long generations (e.g. large
@@ -340,9 +361,10 @@ class AIProcessNode(BaseNode):
         await adapter.start()
         # The tenant's own credential pays for the call; else the platform does (G109).
         from nodes.template_utils import tenant_has_own_adapter_credentials
-        own_credentials = bool(credentials) and await tenant_has_own_adapter_credentials(adapter_id, tenant_id)
+        own_credentials = bool(credentials) and (
+            bool(agent_key) or await tenant_has_own_adapter_credentials(adapter_id, tenant_id))
         self._meter_adapter_calls(adapter, adapter_id, tenant_id=tenant_id,
-                                  paid_by="org" if own_credentials else "platform")
+                                  paid_by="agent" if agent_key else "org" if own_credentials else "platform")
 
         # Build template context: input_data keys available both at top level
         # and under "input_data" prefix so {{key}} and {{input_data.key}} work.
@@ -362,6 +384,8 @@ class AIProcessNode(BaseNode):
         self._resolved_adapter_id = adapter_id
         # The run's tenant, for lookups made on the step's behalf (the persona).
         params["_tenant_id"] = tenant_id
+        if agent_model:
+            params["model"] = agent_model
         # A step of a workflow marked `phi: true` sends a PHI-pipeline request: its
         # temperature is the step's own (no default stands in, so the adapter refuses
         # a step that sets none) and a JSON-schema response_format is passed through.
@@ -732,6 +756,8 @@ class AIProcessNode(BaseNode):
                 resource_metadata={
                     "source": "ai_step",
                     "paid_by": getattr(self, "_ai_paid_by", "platform"),
+                    "credential_id": getattr(self, "_ai_credential_id", None),
+                    "agent_id": getattr(self, "_ai_agent_id", None) or self.config.parameters.get("agent_id"),
                     "status": status,
                     "error": error,
                     "ai_task": ai_task,
@@ -760,7 +786,7 @@ class AIProcessNode(BaseNode):
 
         ``paid_by`` is who pays when the adapter doesn't say; the bridge reports it per call."""
         self._ai_spend_usd = 0.0     # paid by the platform: counts against the daily AI budget
-        self._org_spend_usd = 0.0    # paid by the organisation's own key: recorded, not budgeted
+        self._org_spend_usd = 0.0    # paid by the tenant's own key (org or agent): recorded, not budgeted
         self._paid_by_default = paid_by
         execute = adapter.execute
 
@@ -771,7 +797,7 @@ class AIProcessNode(BaseNode):
             response = await execute(request)
             cost = ai_budget.call_cost_usd(adapter_id, request, response)
             payer = (getattr(response, "metadata", None) or {}).get("paid_by") or paid_by
-            if payer == "org":
+            if payer in ("org", "agent"):  # the tenant's own key: recorded, not budgeted
                 self._org_spend_usd += cost
             else:
                 self._ai_spend_usd += cost
@@ -788,7 +814,8 @@ class AIProcessNode(BaseNode):
         spend, self._ai_spend_usd = getattr(self, "_ai_spend_usd", 0.0), 0.0
         org_spend, self._org_spend_usd = getattr(self, "_org_spend_usd", 0.0), 0.0
         if org_spend > 0:
-            self._ai_paid_by = "mixed" if spend > 0 else "org"
+            own = "agent" if getattr(self, "_paid_by_default", None) == "agent" else "org"
+            self._ai_paid_by = "mixed" if spend > 0 else own
         elif spend > 0:
             self._ai_paid_by = "platform"
         else:
@@ -1024,19 +1051,12 @@ class AIProcessNode(BaseNode):
             _normalize_response_text(response)
         return response
 
-    async def _build_agent_persona_block(self, params: Dict[str, Any]) -> Optional[str]:
-        """Return a persona-context block when this node references an agent.
-
-        Looks at NodeConfig.parameters for agent_id (UUID) or agent (name string).
-        Returns a short structured block built from EnhancedAgent.identity +
-        behavioral_rules, or None if no agent is referenced or Business models
-        aren't available.
-        """
-        agent_id = params.get("agent_id")
-        agent_name = params.get("agent")
-        if not agent_id and not agent_name:
+    async def _find_agent(self, tenant_id: Optional[str], agent_id: Any, agent_name: Any):
+        """The agent a step names (``agent_id``, else ``agent`` by name) in the run's tenant, on a
+        session bound to it, or None. An agent of another tenant (or the request's, for a scheduled
+        run) is never this step's. A run with no tenant names no agent."""
+        if not tenant_id or not (agent_id or agent_name):
             return None
-
         # Cross-edition import — Business model. Silently skip if unavailable.
         try:
             import sys
@@ -1045,13 +1065,6 @@ class AIProcessNode(BaseNode):
             from aictrlnet_business.models.enhanced_agent import EnhancedAgent
             from sqlalchemy import select as _select
         except Exception:
-            return None
-
-        # The run's tenant, on a session bound to it: an agent of another
-        # tenant (or the request's, for a scheduled run) is never this step's
-        # persona. A run with no tenant has no persona.
-        tenant_id = params.get("_tenant_id")
-        if not tenant_id:
             return None
         try:
             from core.database import bind_session_tenant, get_session_maker
@@ -1064,11 +1077,46 @@ class AIProcessNode(BaseNode):
                 else:
                     stmt = stmt.where(EnhancedAgent.name == agent_name)
                 result = await db.execute(stmt.limit(1))
-                agent = result.unique().scalars().first()
+                return result.unique().scalars().first()
         except Exception as e:
-            logger.debug(f"Persona lookup failed for node {self.config.id}: {e}")
+            logger.debug(f"Agent lookup failed for node {self.config.id}: {e}")
             return None
 
+    async def _agent_route(self, tenant_id: Optional[str]):
+        """(model, key) from the agent this step names, when the step sets no model of its own:
+        the agent's ``ai_model`` and the key of its ``ai_credential_id`` (None when it has none).
+        Raises AgentCredentialUnavailable when the credential can't pay. (None, None) otherwise.
+        A templated agent reference is resolved later, for the persona only."""
+        parameters = self.config.parameters
+        agent_id, agent_name = parameters.get("agent_id"), parameters.get("agent")
+        if parameters.get("model") or any("{{" in str(v) for v in (agent_id, agent_name) if v):
+            return None, None
+        agent = await self._find_agent(tenant_id, agent_id, agent_name)
+        if agent is not None:
+            self._ai_agent_id = str(agent.id)
+        options = agent.options if agent is not None and isinstance(agent.options, dict) else {}
+        model = options.get("ai_model") or None
+        if not model:
+            return None, None
+        credential_id = options.get("ai_credential_id")
+        if not credential_id:
+            return model, None
+        from llm.model_selection import get_provider_from_model
+        from llm.org_keys import credential_api_key
+
+        key = await credential_api_key(tenant_id, credential_id, get_provider_from_model(model).value, agent.name)
+        self._ai_credential_id = str(credential_id)
+        return model, key
+
+    async def _build_agent_persona_block(self, params: Dict[str, Any]) -> Optional[str]:
+        """Return a persona-context block when this node references an agent.
+
+        Looks at NodeConfig.parameters for agent_id (UUID) or agent (name string).
+        Returns a short structured block built from EnhancedAgent.identity +
+        behavioral_rules, or None if no agent is referenced or Business models
+        aren't available.
+        """
+        agent = await self._find_agent(params.get("_tenant_id"), params.get("agent_id"), params.get("agent"))
         if not agent:
             return None
 

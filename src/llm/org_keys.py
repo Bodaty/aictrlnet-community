@@ -103,16 +103,53 @@ async def org_api_key(provider: Optional[str], tenant_id: Optional[str]) -> Opti
         return None
 
 
+class AgentCredentialUnavailable(RuntimeError):
+    """An agent is set to pay with a credential that can't: it is gone, disabled, another tenant's,
+    or holds another provider's key. Names the agent and the provider, never a key. The call is not
+    retried on the organisation's key or the platform's."""
+
+    def __init__(self, agent_name: Optional[str], provider: Optional[str]):
+        self.agent_name = agent_name or "this agent"
+        self.provider = normalize_provider(provider) or str(provider)
+        super().__init__(
+            f"Agent '{self.agent_name}' is set to pay with a {self.provider} credential that is missing, "
+            "disabled or not its tenant's. An administrator can change it in the agent's settings.")
+
+
+async def credential_api_key(tenant_id: Optional[str], credential_id: Any, provider: str,
+                             agent_name: Optional[str]) -> str:
+    """The key held by ``credential_id``, an enabled ``provider`` credential of ``tenant_id``
+    chosen for an agent (``options["ai_credential_id"]``). Raises AgentCredentialUnavailable
+    otherwise, including on hosted's shared default tenant, where no saved key pays."""
+    provider = normalize_provider(provider)
+    if not tenant_id or org_key_adapter(provider) is None or shared_hosted_tenant(tenant_id):
+        raise AgentCredentialUnavailable(agent_name, provider)
+    from core.crypto import decrypt_data
+    from core.database import bind_session_tenant, get_session_maker
+
+    async with get_session_maker()() as db:
+        bind_session_tenant(db, tenant_id)
+        row = await own_key_credential(db, tenant_id, provider, credential_id)
+        key = (decrypt_data(row.credentials) or {}).get("api_key") if row is not None and row.credentials else None
+    if not isinstance(key, str) or not key.strip():
+        raise AgentCredentialUnavailable(agent_name, provider)
+    return key.strip()
+
+
 async def resolve_client_key(provider: str, tenant_id: Optional[str], configured_key: Optional[str],
-                             model: Optional[str]):
+                             model: Optional[str], credential_id: Optional[str] = None,
+                             agent_name: Optional[str] = None):
     """The key and model for a provider client built outside the LLM service, and who pays.
 
-    Returns ``(key, model, paid_by)``. A key configured for the client wins ("configured"), then the
-    tenant's own organisation key ("org"), each running the model asked for. Otherwise the key is
-    None (the client falls back to the platform's), the model is the one the platform's key may run
-    on this deployment, and ``paid_by`` is "platform"; raises PlatformModelRefused when that model
-    belongs to another provider.
+    Returns ``(key, model, paid_by)``. An agent's own credential wins ("agent"), then a key configured
+    for the client ("configured"), then the tenant's own organisation key ("org"), each running the
+    model asked for. An agent credential that can't pay raises AgentCredentialUnavailable. Otherwise
+    the key is None (the client falls back to the platform's), the model is the one the platform's key
+    may run on this deployment, and ``paid_by`` is "platform"; raises PlatformModelRefused when that
+    model belongs to another provider.
     """
+    if credential_id:
+        return await credential_api_key(tenant_id, credential_id, provider, agent_name), model, "agent"
     if configured_key:
         return configured_key, model, "configured"
     key = await org_api_key(provider, tenant_id)
