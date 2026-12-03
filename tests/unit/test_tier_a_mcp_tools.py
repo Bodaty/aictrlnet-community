@@ -29,7 +29,8 @@ from mcp_server.plan_gate import PlanError, PlanService
 from mcp_server.metering import QuotaError
 from mcp_server.rate_bucket import RateError
 from tier_a_egress import SmokeEgressBlocked, synthesize_value
-from smoke_common.io_probe import probe
+from smoke_common.io_probe import dump_classes, probe
+from smoke_common.scripted_model import any_model_answer  # noqa: F401  (fixture)
 
 for _root in _pathlib.Path(__file__).resolve().parents:  # tests/smoke_common, wherever it is mounted
     if (_root / "tests" / "smoke_common" / "sweep_residue.py").is_file():
@@ -189,9 +190,10 @@ async def _classify(name, db, owner, plan_service):
     return "REAL", ",".join(sorted(result)[:5])
 
 
-# Calls the lane's local 8B (confirmed alone on Beast, 3 Dec 2026), so it runs in the gate's serial
-# model phase (make test-lane-model), not in the parallel chains.
-@pytest.mark.requires_lane_model
+# Any model answer will do: the model is scripted (tests/smoke_common/scripted_model.py), and
+# io_probe counts a scripted answer as model I/O, so a tool whose only work is a model call
+# stays REAL, never PURE.
+@pytest.mark.usefixtures("any_model_answer")
 @pytest.mark.asyncio
 async def test_every_mcp_tool_is_not_dead_or_is_in_the_ledger(db, sweep_owner):
     plan_service = _PinnedPlanService(db, PINNED_PLAN_TIER)
@@ -199,6 +201,7 @@ async def test_every_mcp_tool_is_not_dead_or_is_in_the_ledger(db, sweep_owner):
     for name in sorted(TOOLS):
         k, d = await _classify(name, db, sweep_owner, plan_service)
         classes[name] = k; detail[name] = d
+    dump_classes("mcp_tools-community", classes, detail)
     from collections import Counter
     counts = Counter(classes.values())
     dead = {n: detail[n] for n, k in classes.items() if k == "DEAD"}

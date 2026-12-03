@@ -15,7 +15,8 @@ import pytest_asyncio
 from sqlalchemy import text
 from services.tool_dispatcher import ToolDispatcher, Edition
 from tier_a_egress import synthesize_value, SmokeEgressBlocked
-from smoke_common.io_probe import probe
+from smoke_common.io_probe import dump_classes, probe
+from smoke_common.scripted_model import any_model_answer  # noqa: F401  (fixture)
 
 # A-32: DocumentationKnowledgeService.__init__ calls os.environ.get(..., headers=...) which
 # raises TypeError unconditionally; the business dispatcher builds it in _ensure_services() at the
@@ -97,9 +98,10 @@ async def _classify(tool, dispatcher, db, dev_user_id):
     return "REAL", type(data).__name__
 
 
-# Calls the lane's local 8B (confirmed alone on Beast, 3 Dec 2026), so it runs in the gate's serial
-# model phase (make test-lane-model), not in the parallel chains.
-@pytest.mark.requires_lane_model
+# Any model answer will do: the model is scripted (tests/smoke_common/scripted_model.py), and
+# io_probe counts a scripted answer as model I/O, so a tool whose only work is a model call
+# stays REAL, never PURE.
+@pytest.mark.usefixtures("any_model_answer")
 @pytest.mark.asyncio
 async def test_every_conversation_tool_is_not_dead_or_is_in_the_ledger(db, dev_user_id):
     dispatcher = _dispatcher(db)
@@ -112,6 +114,7 @@ async def test_every_conversation_tool_is_not_dead_or_is_in_the_ledger(db, dev_u
     for name in sorted(tools):
         k, d = await _classify(tools[name], dispatcher, db, dev_user_id)
         classes[name] = k; detail[name] = d
+    dump_classes("conversation_tools-community", classes, detail)
     counts = Counter(classes.values())
     dead = {n: detail[n] for n, k in classes.items() if k == "DEAD"}
     raised = {n: detail[n] for n, k in classes.items() if k == "RAISED"}
