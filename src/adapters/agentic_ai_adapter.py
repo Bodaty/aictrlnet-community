@@ -12,7 +12,6 @@ from .models import (
     AdapterConfig, AdapterCapability, AdapterRequest,
     AdapterResponse, AdapterStatus
 )
-from core.tenant_context import get_current_tenant_id
 # These would be imported in a full implementation
 # For now, we'll handle licensing at the adapter level
 # from core.database import get_db
@@ -57,11 +56,9 @@ class AgenticAIAdapter(BaseAdapter):
             # Validate request
             self.validate_request(request)
             
-            # License checking would happen here in full implementation
-            # For now, individual adapters handle their own rate limiting
-            user_id = request.metadata.get("user_id", "anonymous") if request.metadata else "anonymous"
-            tenant_id = request.metadata.get("tenant_id") or get_current_tenant_id() if request.metadata else get_current_tenant_id()
-            
+            # AdapterRequest has no `metadata`: reading it failed every call here before dispatch.
+            # The run's tenant reaches a framework client from request.context (_handle_execute_agent).
+
             # Handle different capabilities
             if request.capability == "create_agent":
                 result = await self._handle_create_agent(request)
@@ -99,31 +96,16 @@ class AgenticAIAdapter(BaseAdapter):
                 duration_ms=duration_ms
             )
     
+    # An adapter keeps no agents between calls: each execute_agent builds its agent from the
+    # request's agent_config. create_agent, get_agent_state, configure_memory and add_tools used
+    # to answer success with an agent id, state, memory or tools that nothing kept, so they refuse.
+    def _no_agent_registry(self, what: str) -> ValueError:
+        return ValueError(f"{self.config.name} keeps no agents between calls, so it can't {what}; "
+                          "send the agent's settings as agent_config (and its tools as tools) with execute_agent")
+
     async def _handle_create_agent(self, request: AdapterRequest) -> Dict[str, Any]:
-        """Handle agent creation request."""
-        config = request.parameters.get("config", {})
-        
-        # Set defaults
-        config.setdefault("max_iterations", self.max_iterations)
-        config.setdefault("temperature", 0.7)
-        config.setdefault("agent_type", self.agent_type)
-        
-        # Create the agent
-        agent = await self.create_agent(config)
-        
-        # Store agent reference (in real implementation, this would go to a registry)
-        agent_id = f"{self.agent_type}-{datetime.utcnow().isoformat()}"
-        
-        return {
-            "agent_id": agent_id,
-            "agent_type": self.agent_type,
-            "config": config,
-            "capabilities": {
-                "memory": self.supports_memory,
-                "tools": self.supports_tools,
-                "max_iterations": config["max_iterations"]
-            }
-        }
+        """Refuse: there is no registry to create an agent in."""
+        raise self._no_agent_registry("create an agent to call later")
     
     async def _handle_execute_agent(self, request: AdapterRequest) -> Dict[str, Any]:
         """Handle agent execution request."""
@@ -160,68 +142,17 @@ class AgenticAIAdapter(BaseAdapter):
         }
     
     async def _handle_get_agent_state(self, request: AdapterRequest) -> Dict[str, Any]:
-        """Handle get agent state request."""
-        agent_id = request.parameters.get("agent_id")
-        if not agent_id:
-            raise ValueError("agent_id is required")
-        
-        # Get agent (in real implementation, from registry)
-        agent_config = request.parameters.get("agent_config", {})
-        agent = await self.create_agent(agent_config)
-        
-        # Get agent state
-        state = await self.get_agent_state(agent)
-        
-        return {
-            "agent_id": agent_id,
-            "state": state,
-            "metadata": {
-                "agent_type": self.agent_type,
-                "supports_memory": self.supports_memory,
-                "supports_tools": self.supports_tools
-            }
-        }
-    
+        """Refuse: there is no kept agent whose state to read."""
+        raise self._no_agent_registry("report a kept agent's state")
+
     async def _handle_configure_memory(self, request: AdapterRequest) -> Dict[str, Any]:
-        """Handle memory configuration request."""
-        if not self.supports_memory:
-            raise ValueError(f"{self.agent_type} does not support memory configuration")
-        
-        memory_config = request.parameters.get("memory_config", {})
-        
-        # Default implementation - override in subclasses for specific frameworks
-        return {
-            "status": "configured",
-            "memory_type": memory_config.get("type", "conversation"),
-            "max_tokens": memory_config.get("max_tokens", 2000),
-            "persistence": memory_config.get("persistence", False)
-        }
-    
+        """Refuse: there is no kept agent to give memory to."""
+        raise self._no_agent_registry("configure a kept agent's memory")
+
     async def _handle_add_tools(self, request: AdapterRequest) -> Dict[str, Any]:
-        """Handle add tools request."""
-        if not self.supports_tools:
-            raise ValueError(f"{self.agent_type} does not support external tools")
-        
-        tools = request.parameters.get("tools", [])
-        
-        # Validate tools format
-        validated_tools = []
-        for tool in tools:
-            if not isinstance(tool, dict) or "name" not in tool:
-                continue
-            validated_tools.append({
-                "name": tool["name"],
-                "description": tool.get("description", ""),
-                "parameters": tool.get("parameters", {}),
-                "adapter_id": tool.get("adapter_id")  # Reference to another adapter
-            })
-        
-        return {
-            "status": "tools_added",
-            "tools_count": len(validated_tools),
-            "tools": validated_tools
-        }
-    
+        """Refuse: there is no kept agent to add tools to."""
+        raise self._no_agent_registry("add tools to a kept agent")
+
     def _calculate_cost(self, request: AdapterRequest, result: Dict[str, Any]) -> float:
         """Calculate cost for the agent operation."""
         # Base cost calculation - override in subclasses for specific pricing
