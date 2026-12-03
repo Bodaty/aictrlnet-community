@@ -42,9 +42,10 @@ async def _get_oauth2_service(db: AsyncSession = Depends(get_db)):
 
 
 async def _find_provider_by_name(service, provider_name: str):
-    providers = await service.list_providers(active_only=True)
+    providers = await service.list_providers(None, active_only=True)
     return next(
-        (p for p in providers if p.provider_name.lower() == provider_name.lower()),
+        (p for p in providers
+         if p.is_default and p.tenant_id is None and p.provider_name.lower() == provider_name.lower()),
         None,
     )
 
@@ -70,6 +71,7 @@ async def login_authorize(
             provider.id, redirect_uri, state,
             code_challenge=code_challenge,
             code_challenge_method=code_challenge_method,
+            tenant_id=None,
         )
         return result
     except NotFoundError as e:

@@ -11,7 +11,7 @@ See: https://modelcontextprotocol.io/specification/2025-03-26
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, false
+from sqlalchemy import String, and_, cast, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from typing import List, Optional, Dict, Any
 import logging
@@ -101,6 +101,29 @@ def _mcp_owner_id(current_user) -> Optional[str]:
 def _is_superuser(current_user) -> bool:
     # is_superuser() also honours is_admin, which the dict shape carries.
     return bool(is_superuser(current_user))
+
+
+async def _task_scope(db: AsyncSession, current_user):
+    """The async tasks a caller may see, as a where-clause; None for a superuser.
+
+    A non-superuser sees the tasks they created, and on MCP servers they own, the tasks of
+    their own tenant's users. Never another tenant's task, even on the caller's own server:
+    a task carries its request and result. Without this, task lists leak every tenant's tasks.
+    """
+    if _is_superuser(current_user):
+        return None
+    caller = _mcp_owner_id(current_user)
+    tenant = mcp_caller(current_user).tenant_id
+    owned = await _owned_server_ids(db, current_user)
+    conditions = []
+    if caller:
+        conditions.append(MCPAsyncTask.client_id == caller)
+    if owned and tenant:
+        conditions.append(and_(
+            MCPAsyncTask.server_id.in_(owned),
+            MCPAsyncTask.client_id.in_(select(cast(User.id, String)).where(User.tenant_id == tenant)),
+        ))
+    return or_(*conditions) if conditions else false()
 
 
 async def _assert_outbound_url_allowed(url: str) -> None:
@@ -218,20 +241,25 @@ async def _authorize_task(db, task, current_user) -> None:
     """Authorize access to an async task.
 
     Accessible to: a superuser, the client that created the task, or the owner
-    of the task's parent MCP server. Otherwise 404 (no existence disclosure).
-    Without this, any authenticated user could read/mutate/delete another
-    tenant's task records (and their request params / results) by token.
+    of the task's parent MCP server when the task's client is in the owner's
+    tenant. Otherwise 404 (no existence disclosure). Without this, any
+    authenticated user could read/mutate/delete another tenant's task records
+    (and their request params / results) by token.
     """
     if _is_superuser(current_user):
         return
     caller = _mcp_owner_id(current_user)
     if caller and str(getattr(task, "client_id", "") or "") == caller:
         return
-    if getattr(task, "server_id", None):
+    tenant = mcp_caller(current_user).tenant_id
+    if getattr(task, "server_id", None) and tenant and getattr(task, "client_id", None):
         res = await db.execute(select(MCPServer).filter_by(id=task.server_id))
         server = res.scalar_one_or_none()
         owner = getattr(server, "owner_user_id", None) if server else None
-        if owner is not None and str(owner) == caller:
+        client_tenant = (await db.execute(
+            select(User.tenant_id).where(cast(User.id, String) == str(task.client_id))
+        )).scalar_one_or_none()
+        if owner is not None and str(owner) == caller and client_tenant == tenant:
             return
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
@@ -1632,7 +1660,9 @@ async def create_async_task(
             state=MCPTaskStateModel.WORKING,
             request_params=task_data.request_params,
             timeout_seconds=task_data.timeout_seconds or 300,
-            client_id=task_data.client_id or str(current_user.id),
+            # Always the caller: a task's client decides who may see and cancel it, so a
+            # caller-supplied client_id would file the task under someone else.
+            client_id=_mcp_owner_id(current_user),
             task_metadata=task_data.task_metadata,
             started_at=datetime.utcnow(),
             last_activity_at=datetime.utcnow()
@@ -1693,19 +1723,7 @@ async def list_async_tasks(
         per_page: Items per page
     """
     try:
-        # Tenant scoping: a non-superuser may only see tasks they created OR that
-        # belong to an MCP server they own. Without this the list leaks every
-        # tenant's task records.
-        scope_clause = None
-        if not _is_superuser(current_user):
-            caller = _mcp_owner_id(current_user)
-            owned = await _owned_server_ids(db, current_user)
-            conditions = []
-            if caller:
-                conditions.append(MCPAsyncTask.client_id == caller)
-            if owned:
-                conditions.append(MCPAsyncTask.server_id.in_(owned))
-            scope_clause = or_(*conditions) if conditions else false()
+        scope_clause = await _task_scope(db, current_user)
 
         # Build query
         query = select(MCPAsyncTask)
@@ -1807,12 +1825,13 @@ async def get_active_tasks_for_server(
     # Only a caller who can read this server may view its active tasks.
     assert_mcp_read(server, current_user)
 
-    # Get active tasks
-    result = await db.execute(
-        select(MCPAsyncTask)
-        .filter_by(server_id=server_id, state=MCPTaskStateModel.WORKING)
-        .order_by(MCPAsyncTask.started_at.desc())
-    )
+    # Get the active tasks the caller may see: reading the server is not enough to see
+    # other callers' tasks on it.
+    query = select(MCPAsyncTask).filter_by(server_id=server_id, state=MCPTaskStateModel.WORKING)
+    scope_clause = await _task_scope(db, current_user)
+    if scope_clause is not None:
+        query = query.where(scope_clause)
+    result = await db.execute(query.order_by(MCPAsyncTask.started_at.desc()))
     tasks = result.scalars().all()
 
     task_responses = [

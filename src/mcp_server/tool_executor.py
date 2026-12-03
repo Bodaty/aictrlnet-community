@@ -187,7 +187,8 @@ async def execute_tool(
             status = "plan_denied"
             raise
 
-        # 2. Scope check (API-key auth only; JWT users bypass — full access)
+        # 2. Scope check. JWT users are not scope-limited; tenant isolation is enforced in
+        #    each handler and by RLS. A key's scopes can only narrow what its user may do.
         if api_key is not None:
             required = TOOL_SCOPES.get(tool_name, [])
             granted = getattr(api_key, "scopes", []) or []
@@ -2021,6 +2022,7 @@ async def _handle_create_policy(
     # Mirror the endpoint behavior: create an audit log for the creation
     try:
         audit = AIAuditLog(
+            tenant_id=tenant_id,
             action="policy_created",
             user_id=user_id,
             details={
@@ -2061,7 +2063,15 @@ async def _handle_get_ai_audit_logs(
             "This tool requires the Business edition or higher"
         ) from exc
 
-    query = select(AIAuditLog)
+    # The caller's own tenant only (the table is under forced RLS too). writer_tenant never
+    # falls back: a call with no tenant bound is refused rather than read as default-tenant.
+    from core.tenant_context import WriterTenantUnbound, writer_tenant
+    try:
+        tenant_id = writer_tenant(db)
+    except WriterTenantUnbound as exc:
+        raise ToolExecutionError("No tenant is bound to this call") from exc
+
+    query = select(AIAuditLog).where(AIAuditLog.tenant_id == tenant_id)
     if arguments.get("action"):
         query = query.where(AIAuditLog.action == arguments["action"])
     if arguments.get("model_id"):
@@ -4757,7 +4767,7 @@ async def _handle_list_registered_mcp_servers(
         rows = (
             await db.execute(
                 text(
-                    "SELECT id, name, transport_type, url, status, last_checked "
+                    "SELECT id, name, transport_type, url, status, last_checked, owner_user_id "
                     "FROM mcp_servers ORDER BY name"
                 )
             )
@@ -4766,7 +4776,7 @@ async def _handle_list_registered_mcp_servers(
         rows = (
             await db.execute(
                 text(
-                    "SELECT id, name, transport_type, url, status, last_checked "
+                    "SELECT id, name, transport_type, url, status, last_checked, owner_user_id "
                     "FROM mcp_servers "
                     "WHERE owner_user_id IS NULL OR owner_user_id = :owner "
                     "ORDER BY name"
@@ -4780,7 +4790,9 @@ async def _handle_list_registered_mcp_servers(
                 "id": r[0],
                 "name": r[1],
                 "transport": r[2],
-                "url": r[3],
+                # As REST does: only a caller who may use the server sees how to reach it
+                # (a url often carries a token or key).
+                "url": r[3] if can_use(str(r[6]) if r[6] is not None else None, principal) else None,
                 "status": r[4],
                 "last_checked": r[5],
             }

@@ -280,10 +280,15 @@ class AdapterService:
             adapter_instance = await adapter_registry.get_adapter(adapter_name.lower())
             if adapter_instance:
                 from adapters.models import AdapterRequest
+                # The caller's tenant goes with the request, as a workflow run's does, so
+                # what the adapter records (its what-was-sent audit row) lands in that tenant.
+                from core.tenant_context import get_tenant_id_or_none
+                tenant_id = (getattr(self.db, "info", None) or {}).get("tenant_id") or get_tenant_id_or_none()
                 request = AdapterRequest(
                     capability=action,
                     parameters=params,
                     user_id=user_id,
+                    context={"tenant_id": tenant_id} if tenant_id else {},
                 )
                 response = await adapter_instance.handle_request(request)
                 return {

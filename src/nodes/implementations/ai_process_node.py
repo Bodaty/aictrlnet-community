@@ -849,6 +849,10 @@ class AIProcessNode(BaseNode):
         model isn't importable (Community-standalone edition) or when
         the write fails. Never raises into the workflow.
         """
+        if not tenant_id:
+            AI_USAGE_WRITE_FAILED.inc()
+            logger.warning("AI audit row not written for step %s: the run has no tenant", self.config.id)
+            return
         try:
             from core.database import get_session_maker, bind_session_tenant
             from aictrlnet_business.models.ai_governance_complete import AIAuditLog
@@ -858,7 +862,7 @@ class AIProcessNode(BaseNode):
             model_name = output_data.get("model") or adapter_id
 
             row = AIAuditLog(
-                **({"tenant_id": tenant_id} if tenant_id else {}),
+                tenant_id=tenant_id,
                 action="model_invoked",
                 model_id=str(model_name) if model_name else None,
                 user_id=context.get("user_id"),
