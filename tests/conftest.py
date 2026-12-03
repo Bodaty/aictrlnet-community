@@ -39,3 +39,6 @@ from smoke_common.egress_guard import install_test_egress_guard  # noqa: E402
 
 install_test_egress_guard()
 # --- END outbound-egress guard ---
+
+# A tier-A ledger result only counts while the stack's services are up (smoke_common/stack_services.py).
+from smoke_common.stack_services import pytest_runtest_makereport, stack_services_before_tier_a  # noqa: E402,F401
