@@ -62,25 +62,22 @@ class _PinnedPlanService(PlanService):
     async def _resolve(self, tenant_id):
         return self._tier
 
-# A-30: tools that return feature_pending without declaring it (and F-6: the credential four).
+# A-30: tools that return feature_pending without declaring it. (The credential tools now declare it:
+# not offered until a per-tenant credential product exists, 3 Dec 2026.)
 # Shared across editions; only names present in this edition's catalogue are compared.
 KNOWN_DEAD = {
     "allocate_resource": "A-30",
     "analyze_cost_trends": "A-30",
     "configure_update_notifications": "A-30",
-    "create_credential": "A-30",
     "create_template": "A-30",
-    "delete_credential": "A-30",
     "delete_template": "A-30",
     "discover_federated_capabilities": "A-30",
     "generate_signed_file_url": "A-30",
     "get_cost_analytics": "A-30",
-    "get_credential": "A-30",
     "get_delegation_chain": "A-30",
     "get_execution_framework_trace": "A-30",
     "get_notification_preferences": "A-30",
     "get_platform_cost_estimate": "A-30",
-    "list_credentials": "A-30",
     "list_federated_peers": "A-30",
     "list_resource_pools": "A-30",
     "list_runtime_webhooks": "A-30",

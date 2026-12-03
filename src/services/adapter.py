@@ -268,27 +268,11 @@ class AdapterService:
                 "action": action,
             }
 
-        # 2. Validate credentials
-        try:
-            from core.services.credential_service import CredentialService
-            cred_service = CredentialService()
-            has_creds = await cred_service.validate_credentials(adapter_name, user_id)
-            if not has_creds:
-                return {
-                    "success": False,
-                    "error": (
-                        f"No credentials configured for '{adapter_name}'. "
-                        f"Use check_adapter_prerequisites(adapter_name=\"{adapter_name}\") "
-                        f"to set up access, or configure credentials in Settings → Integrations."
-                    ),
-                    "adapter_name": adapter_name,
-                    "action": action,
-                    "requires_setup": True,
-                }
-        except Exception:
-            # Credential check is best-effort; if the service isn't available,
-            # proceed anyway — the adapter execution will fail with a clear error
-            pass
+        # 2. Credentials: not checked here. This used to build the deployment-wide
+        # CredentialService, which tenants must never reach; the call always raised and was
+        # swallowed, so no run was ever refused by it. Whether to refuse an adapter that
+        # needs credentials the caller hasn't saved waits on adapters declaring that need
+        # (.claude/plans/platform-gaps.md, fix-queue "Credential lookups ... ruling").
 
         # 3. Try to execute via adapter registry
         try:

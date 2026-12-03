@@ -4821,193 +4821,33 @@ async def _handle_unregister_mcp_server(
 
 
 # ---------------------------------------------------------------------------
-# Wave 7 B1.2 — Credential Management
+# Wave 7 B1.2 — Credential Management: not offered
 # ---------------------------------------------------------------------------
 #
-# Uses CredentialService with whatever backend is configured. Backends
-# that don't support list/rotate/validate degrade to feature_pending
-# rather than crashing. Secrets are never returned from list_ and
-# get_ defaults to reveal=false.
+# Tenants call these tools, and the only store they reached was the deployment-wide
+# one (core.services.credential_service: env, file or vault, one per deployment), so
+# one tenant could have read or written another's secrets. The deployment-wide store
+# is never reached from tenant-callable code (ruling, 3 Dec 2026). Until there is a
+# per-tenant credential product, the six tools answer feature_pending with the reason;
+# platform credentials are managed through Settings -> Integrations.
+
+CREDENTIAL_TOOLS_NOT_OFFERED = (
+    "no per-tenant credential product yet; the deployment-wide store is never exposed to tenants"
+)
 
 
-def _credential_service(db):
-    try:
-        from core.services.credential_service import CredentialService  # type: ignore
-    except Exception:
-        return None
-    try:
-        return CredentialService(db)
-    except Exception:
-        try:
-            # Older constructors
-            return CredentialService()
-        except Exception:
-            return None
-
-
-async def _handle_create_credential(
+async def _credential_tool_not_offered(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
-    svc = _credential_service(db)
-    if svc is None:
-        return {"status": "feature_pending", "available": False}
-    store = getattr(svc, "store_credentials", None) or getattr(svc, "create_credentials", None)
-    if store is None:
-        return {"status": "feature_pending", "available": False}
-    ok = await store(
-        arguments["platform"], arguments["credential_id"], arguments["credentials"]
-    )
-    return {
-        "platform": arguments["platform"],
-        "credential_id": arguments["credential_id"],
-        "stored": bool(ok),
-    }
+    return {"status": "feature_pending", "available": False, "reason": CREDENTIAL_TOOLS_NOT_OFFERED}
 
 
-async def _handle_list_credentials(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
-) -> Dict[str, Any]:
-    svc = _credential_service(db)
-    if svc is None:
-        return {"credentials": [], "available": False, "status": "feature_pending"}
-    list_method = getattr(svc, "list_credentials", None)
-    if list_method is None:
-        # Graceful fallback — some backends don't implement list
-        return {
-            "credentials": [],
-            "available": False,
-            "status": "feature_pending",
-            "message": "Credential backend does not support listing; use get_credential per id.",
-        }
-    items = await list_method(platform=arguments.get("platform"))
-    return {
-        "credentials": [
-            {k: v for k, v in (item.items() if isinstance(item, dict) else {}) if k not in ("value", "secret", "credentials")}
-            for item in (items or [])
-        ],
-        "count": len(items) if items else 0,
-    }
-
-
-async def _handle_get_credential(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
-) -> Dict[str, Any]:
-    svc = _credential_service(db)
-    if svc is None:
-        return {"status": "feature_pending", "available": False}
-    fetch = getattr(svc, "get_credentials", None)
-    if fetch is None:
-        return {"status": "feature_pending", "available": False}
-    try:
-        payload = await fetch(arguments["platform"], arguments["credential_id"])
-    except Exception as e:
-        raise ToolExecutionError(f"get_credential failed: {e}") from e
-    if payload is None:
-        raise ToolExecutionError(
-            f"Credential {arguments['platform']}/{arguments['credential_id']} not found"
-        )
-
-    # Audit-friendly default: return metadata only unless explicitly asked.
-    if not arguments.get("reveal"):
-        if isinstance(payload, dict):
-            return {
-                "platform": arguments["platform"],
-                "credential_id": arguments["credential_id"],
-                "fields_available": sorted(list(payload.keys())),
-                "revealed": False,
-            }
-    return {
-        "platform": arguments["platform"],
-        "credential_id": arguments["credential_id"],
-        "credentials": payload,
-        "revealed": True,
-    }
-
-
-async def _handle_delete_credential(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
-) -> Dict[str, Any]:
-    svc = _credential_service(db)
-    if svc is None:
-        return {"status": "feature_pending", "available": False}
-    delete = getattr(svc, "delete_credentials", None)
-    if delete is None:
-        return {"status": "feature_pending", "available": False}
-    ok = await delete(arguments["platform"], arguments["credential_id"])
-    return {
-        "platform": arguments["platform"],
-        "credential_id": arguments["credential_id"],
-        "deleted": bool(ok),
-    }
-
-
-async def _handle_rotate_credential(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
-) -> Dict[str, Any]:
-    """Rotate: delete + store. Increments rotation_count if the
-    backend exposes a ``rotate_credentials`` method; otherwise falls
-    back to delete+store."""
-    svc = _credential_service(db)
-    if svc is None:
-        return {"status": "feature_pending", "available": False}
-
-    rotate = getattr(svc, "rotate_credentials", None)
-    if rotate:
-        result = await rotate(
-            arguments["platform"],
-            arguments["credential_id"],
-            arguments["new_credentials"],
-        )
-        return {
-            "platform": arguments["platform"],
-            "credential_id": arguments["credential_id"],
-            "rotated": bool(result),
-        }
-
-    # Fallback: delete + store
-    delete = getattr(svc, "delete_credentials", None)
-    store = getattr(svc, "store_credentials", None) or getattr(svc, "create_credentials", None)
-    if not delete or not store:
-        return {"status": "feature_pending", "available": False}
-    await delete(arguments["platform"], arguments["credential_id"])
-    ok = await store(
-        arguments["platform"],
-        arguments["credential_id"],
-        arguments["new_credentials"],
-    )
-    return {
-        "platform": arguments["platform"],
-        "credential_id": arguments["credential_id"],
-        "rotated": bool(ok),
-        "note": "Rotated via delete+store (backend lacks native rotate_credentials).",
-    }
-
-
-async def _handle_validate_credential(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
-) -> Dict[str, Any]:
-    _require(arguments, "platform", "credential_id")
-
-    svc = _credential_service(db)
-    if svc is None:
-        return {"status": "feature_pending", "available": False}
-    validate = getattr(svc, "validate_credentials", None)
-    if validate is None:
-        return {
-            "valid": None,
-            "available": False,
-            "status": "feature_pending",
-            "message": "Credential backend does not support validation yet.",
-        }
-    try:
-        result = await validate(arguments["platform"], arguments["credential_id"])
-    except Exception as e:
-        return {"valid": False, "error": str(e)}
-    return {
-        "platform": arguments["platform"],
-        "credential_id": arguments["credential_id"],
-        "valid": bool(result),
-    }
+_handle_create_credential = _credential_tool_not_offered
+_handle_list_credentials = _credential_tool_not_offered
+_handle_get_credential = _credential_tool_not_offered
+_handle_delete_credential = _credential_tool_not_offered
+_handle_rotate_credential = _credential_tool_not_offered
+_handle_validate_credential = _credential_tool_not_offered
 
 
 # ---------------------------------------------------------------------------

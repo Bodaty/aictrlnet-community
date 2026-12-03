@@ -188,6 +188,43 @@ async def get_adapter_credentials_for_tenant(
     return None
 
 
+async def get_tenant_secret(
+    adapter_type: str, name: str, tenant_id: Optional[str], user_id: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """A secret the running tenant saved itself, by name; never a shared or deployment one.
+
+    A workflow author names the secret, so the lookup must not reach anything the author's
+    tenant doesn't own: not the deployment-wide credential store, not a shared (NULL-tenant)
+    row, not another tenant's row. In a tenant of its own, it is that tenant's row. On the
+    default tenant, which on the hosted service holds every self-signup, it is only a row the
+    running user (or an unattended run's owner) saved. Returns None when there is none.
+    """
+    from sqlalchemy import select
+
+    from core.crypto import decrypt_data
+    from core.database import get_session_maker
+    from models.adapter_config import UserAdapterConfig
+
+    if tenant_id and tenant_id != _DEFAULT_TENANT:
+        owner = UserAdapterConfig.tenant_id == tenant_id
+    elif user_id and user_id != "system":
+        owner = UserAdapterConfig.user_id == str(user_id)
+    else:
+        return None
+    async with get_session_maker()() as session:
+        config = (await session.execute(
+            select(UserAdapterConfig).where(
+                UserAdapterConfig.adapter_type == adapter_type,
+                UserAdapterConfig.name == name,
+                UserAdapterConfig.enabled == True,  # noqa: E712
+                owner,
+            ).order_by(UserAdapterConfig.updated_at.desc()).limit(1)
+        )).scalar_one_or_none()
+    if config is None or not config.credentials:
+        return None
+    return decrypt_data(config.credentials)
+
+
 async def tenant_has_own_adapter_credentials(adapter_type: str, tenant_id: Optional[str]) -> bool:
     """True when the tenant itself saved an enabled credential for this adapter type: its
     key, its billing. A shared row, or the default tenant on a hosted service where that

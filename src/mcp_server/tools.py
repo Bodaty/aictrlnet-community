@@ -1643,11 +1643,7 @@ BUSINESS_TOOLS = [
     # ==== Wave 7 B1.2 — Credential Management ====
     {
         "name": "create_credential",
-        "description": (
-            "Store a credential (API token, OAuth2 refresh token, DB URL, "
-            "etc.) for later use by adapters. Value is encrypted at rest "
-            "per the backend (vault / database / file) configuration."
-        ),
+        "description": "Not offered yet: returns feature_pending. There is no per-tenant credential product yet, and the deployment-wide store is never exposed to tenants. Platform credentials are managed in Settings -> Integrations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1660,10 +1656,7 @@ BUSINESS_TOOLS = [
     },
     {
         "name": "list_credentials",
-        "description": (
-            "List credential metadata (platform + credential_id) the "
-            "caller's tenant has stored. Secret values are never returned."
-        ),
+        "description": "Not offered yet: returns feature_pending. There is no per-tenant credential product yet, and the deployment-wide store is never exposed to tenants. Platform credentials are managed in Settings -> Integrations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1673,11 +1666,7 @@ BUSINESS_TOOLS = [
     },
     {
         "name": "get_credential",
-        "description": (
-            "Return credential metadata + (optionally) the credential "
-            "fields. Prefer setting ``reveal=false`` to fetch only metadata "
-            "for audit trails."
-        ),
+        "description": "Not offered yet: returns feature_pending. There is no per-tenant credential product yet, and the deployment-wide store is never exposed to tenants. Platform credentials are managed in Settings -> Integrations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1690,7 +1679,7 @@ BUSINESS_TOOLS = [
     },
     {
         "name": "delete_credential",
-        "description": "Delete a stored credential.",
+        "description": "Not offered yet: returns feature_pending. There is no per-tenant credential product yet, and the deployment-wide store is never exposed to tenants. Platform credentials are managed in Settings -> Integrations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1702,12 +1691,7 @@ BUSINESS_TOOLS = [
     },
     {
         "name": "rotate_credential",
-        "description": (
-            "Replace a credential's value while keeping the same id. "
-            "Increments ``rotation_count`` on the credential metadata so "
-            "audit logs can correlate rotations. Returns feature_pending "
-            "if the credential backend doesn't support rotation yet."
-        ),
+        "description": "Not offered yet: returns feature_pending. There is no per-tenant credential product yet, and the deployment-wide store is never exposed to tenants. Platform credentials are managed in Settings -> Integrations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1720,11 +1704,7 @@ BUSINESS_TOOLS = [
     },
     {
         "name": "validate_credential",
-        "description": (
-            "Verify a stored credential is still usable (ping the upstream "
-            "service). Returns feature_pending if the backend doesn't "
-            "support validation yet."
-        ),
+        "description": "Not offered yet: returns feature_pending. There is no per-tenant credential product yet, and the deployment-wide store is never exposed to tenants. Platform credentials are managed in Settings -> Integrations.",
         "inputSchema": {
             "type": "object",
             "properties": {

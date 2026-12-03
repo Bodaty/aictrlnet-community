@@ -551,7 +551,6 @@ class ProgressiveExecutor:
     async def _create_integration(self, step: ActionStep, context: Dict[str, Any]) -> Dict[str, Any]:
         """Create platform integration credential."""
         from models.platform_integration import PlatformCredential, PlatformType, AuthMethod
-        from core.services.credential_service import CredentialService
 
         # Extract integration parameters
         platform_name = step.params.get('platform', 'n8n')

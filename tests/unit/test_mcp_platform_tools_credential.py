@@ -122,3 +122,27 @@ def test_the_credential_service_refuses_a_config_that_is_not_a_dict(config):
 def test_the_credential_service_takes_a_config_dict():
     assert CredentialService({"credential_backend": "environment"}).get_backend_type() == "environment"
 
+
+
+CREDENTIAL_TOOLS = ["create_credential", "list_credentials", "get_credential", "delete_credential",
+                    "rotate_credential", "validate_credential"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", CREDENTIAL_TOOLS)
+async def test_the_credential_tools_are_declared_not_offered_and_reach_no_store(tool, monkeypatch):
+    from core.services import credential_service
+    from mcp_server.tools import BUSINESS_TOOLS
+
+    def _never(*a, **k):
+        raise AssertionError("a tenant-callable tool reached the deployment-wide credential store")
+
+    monkeypatch.setattr(credential_service, "get_credential_service", _never)
+    monkeypatch.setattr(credential_service.CredentialService, "__init__", _never)
+    result = await tool_executor.TOOL_HANDLERS[tool](
+        {"platform": "slack", "credential_id": "c", "credentials": {"k": "v"}, "new_credentials": {"k": "w"}},
+        None, "user-1")
+    assert result == {"status": "feature_pending", "available": False,
+                      "reason": tool_executor.CREDENTIAL_TOOLS_NOT_OFFERED}
+    description = {t["name"]: t for t in BUSINESS_TOOLS}[tool]["description"]
+    assert "feature_pending" in description and "never exposed to tenants" in description
