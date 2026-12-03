@@ -2,7 +2,7 @@
 
 from typing import Optional, List
 from datetime import datetime
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, validator
 from uuid import UUID
 
 
@@ -64,18 +64,40 @@ class BasicAgentUpdate(BaseModel):
         return v
 
 
-class BasicAgentResponse(BasicAgentBase):
-    """Response schema for basic agent."""
+class BasicAgentResponse(BaseModel):
+    """A basic agent as its row holds it.
+
+    Built from a ``basic_agents`` row, so it accepts every value the table allows: the
+    create-time checks (model list, agent types, temperature range) apply to input only, and
+    the table's nullable columns are optional here. ``temperature`` is on the request's 0.0-1.0
+    scale; the row keeps tenths as an integer, which ``BasicAgentService`` converts on the way out.
+    """
+    model_config = ConfigDict(from_attributes=True, protected_namespaces=())
+
     id: UUID
     user_id: str
-    is_active: bool = True
+    name: str
+    description: Optional[str] = None
+    agent_type: str
+    model: Optional[str] = None
+    temperature: Optional[float] = None
+    system_prompt: Optional[str] = None
+    capabilities: List[str] = Field(default_factory=list)
+    is_active: Optional[bool] = None
     execution_count: int = 0
     last_executed: Optional[datetime] = None
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    @field_validator("capabilities", mode="before")
+    @classmethod
+    def _no_capabilities(cls, v):
+        return [] if v is None else v
+
+    @field_validator("execution_count", mode="before")
+    @classmethod
+    def _never_executed(cls, v):
+        return 0 if v is None else v
 
 
 class BasicAgentExecuteRequest(BaseModel):

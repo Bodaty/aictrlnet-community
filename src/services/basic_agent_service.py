@@ -22,6 +22,24 @@ from llm import LLMService
 
 logger = logging.getLogger(__name__)
 
+# The row keeps temperature in tenths, as an integer (models/basic_agent.py); requests and
+# responses use 0.0-1.0. A row without one runs at the create default.
+_DEFAULT_TEMPERATURE = 0.7
+
+
+def _stored_temperature(temperature: float) -> int:
+    return round(temperature * 10)
+
+
+def _request_temperature(stored: Optional[int]) -> float:
+    return _DEFAULT_TEMPERATURE if stored is None else stored / 10
+
+
+def _response(agent: BasicAgent) -> BasicAgentResponse:
+    response = BasicAgentResponse.model_validate(agent)
+    response.temperature = None if agent.temperature is None else agent.temperature / 10
+    return response
+
 
 class BasicAgentService:
     """Service for managing basic agents in Community Edition."""
@@ -56,6 +74,10 @@ class BasicAgentService:
 
     async def create_agent(self, user_id: str, agent_data: BasicAgentCreate) -> BasicAgentResponse:
         """Create a new basic agent."""
+        return _response(await self._create_row(user_id, agent_data))
+
+    async def _create_row(self, user_id: str, agent_data: BasicAgentCreate) -> BasicAgent:
+        """Create the row. Raises ValueError only before anything is committed."""
         # Check limit
         limit_check = await self.check_agent_limit(user_id)
         if not limit_check.can_create:
@@ -67,7 +89,7 @@ class BasicAgentService:
             description=agent_data.description,
             agent_type=agent_data.agent_type,
             model=agent_data.model,
-            temperature=int(agent_data.temperature * 10),  # Convert to integer scale
+            temperature=_stored_temperature(agent_data.temperature),
             system_prompt=agent_data.system_prompt,
             capabilities=agent_data.capabilities,
             user_id=user_id
@@ -77,11 +99,11 @@ class BasicAgentService:
         try:
             await self.db.commit()
             await self.db.refresh(agent)
-            logger.info(f"Created basic agent {agent.id} for user {user_id}")
-            return BasicAgentResponse.from_orm(agent)
         except IntegrityError as e:
             await self.db.rollback()
             raise ValueError(f"Failed to create agent: {str(e)}")
+        logger.info(f"Created basic agent {agent.id} for user {user_id}")
+        return agent
 
     async def get_agent(self, agent_id: UUID, user_id: str) -> Optional[BasicAgentResponse]:
         """Get a specific agent by ID."""
@@ -93,7 +115,7 @@ class BasicAgentService:
         agent = result.scalar_one_or_none()
 
         if agent:
-            return BasicAgentResponse.from_orm(agent)
+            return _response(agent)
         return None
 
     async def list_agents(self, user_id: str) -> List[BasicAgentResponse]:
@@ -104,7 +126,7 @@ class BasicAgentService:
             .order_by(BasicAgent.created_at.desc())
         )
         agents = result.scalars().all()
-        return [BasicAgentResponse.from_orm(agent) for agent in agents]
+        return [_response(agent) for agent in agents]
 
     async def update_agent(
         self,
@@ -113,6 +135,16 @@ class BasicAgentService:
         update_data: BasicAgentUpdate
     ) -> Optional[BasicAgentResponse]:
         """Update an existing agent."""
+        agent = await self._update_row(agent_id, user_id, update_data)
+        return _response(agent) if agent else None
+
+    async def _update_row(
+        self,
+        agent_id: UUID,
+        user_id: str,
+        update_data: BasicAgentUpdate
+    ) -> Optional[BasicAgent]:
+        """Update the row; None when the user has no such agent."""
         result = await self.db.execute(
             select(BasicAgent)
             .where(BasicAgent.id == agent_id)
@@ -128,7 +160,7 @@ class BasicAgentService:
 
         # Convert temperature if present
         if 'temperature' in update_dict:
-            update_dict['temperature'] = int(update_dict['temperature'] * 10)
+            update_dict['temperature'] = _stored_temperature(update_dict['temperature'])
 
         for key, value in update_dict.items():
             setattr(agent, key, value)
@@ -139,7 +171,7 @@ class BasicAgentService:
         await self.db.refresh(agent)
 
         logger.info(f"Updated agent {agent_id}")
-        return BasicAgentResponse.from_orm(agent)
+        return agent
 
     async def delete_agent(self, agent_id: UUID, user_id: str) -> bool:
         """Delete an agent."""
@@ -193,7 +225,7 @@ class BasicAgentService:
             response = await self.llm_service.generate(
                 prompt=full_prompt,
                 model=agent.model,
-                temperature=agent.temperature / 10.0,
+                temperature=_request_temperature(agent.temperature),
                 task_type="basic_agent",
                 context=request.context
             )
@@ -201,7 +233,7 @@ class BasicAgentService:
             execution_time = (datetime.utcnow() - start_time).total_seconds()
 
             # Update agent stats
-            agent.execution_count += 1
+            agent.execution_count = (agent.execution_count or 0) + 1
             agent.last_executed = datetime.utcnow()
             await self.db.commit()
 
@@ -239,18 +271,20 @@ class BasicAgentService:
             agent_type=agent_type if agent_type in valid_types else "assistant",
             capabilities=capabilities or ["chat", "assist"]
         )
+        # Only the write's own refusals (limit, integrity) are failures. Once the row is
+        # committed the tool reports it, so a retry can't make a second agent.
         try:
-            agent = await self.create_agent(user_id, agent_data)
-            return {
-                "agent_id": str(agent.id),
-                "name": agent.name,
-                "type": agent.agent_type,
-                "model": agent.model,
-                "capabilities": agent.capabilities,
-                "message": f"Created agent '{agent.name}'"
-            }
+            agent = await self._create_row(user_id, agent_data)
         except ValueError as e:
             return {"error": str(e), "success": False}
+        return {
+            "agent_id": str(agent.id),
+            "name": agent.name,
+            "type": agent.agent_type,
+            "model": agent.model,
+            "capabilities": agent.capabilities,
+            "message": f"Created agent '{agent.name}'"
+        }
 
     async def list_agents_tool(
         self,
@@ -327,7 +361,7 @@ class BasicAgentService:
         if capabilities is not None:
             update_fields["capabilities"] = capabilities
         update_data = BasicAgentUpdate(**update_fields)
-        agent = await self.update_agent(agent_uuid, user_id, update_data)
+        agent = await self._update_row(agent_uuid, user_id, update_data)
         if not agent:
             return {"error": f"Agent {agent_id} not found"}
         return {
@@ -364,17 +398,9 @@ class BasicAgentService:
             capabilities=capabilities or ["chat", "assist"]
         )
 
+        # As create_agent_tool: a refusal before the commit is a failure; after it, success.
         try:
-            agent = await self.create_agent(user_id, agent_data)
-            return {
-                "success": True,
-                "agent_id": str(agent.id),
-                "name": agent.name,
-                "type": agent.agent_type,
-                "model": agent.model,
-                "capabilities": agent.capabilities,
-                "message": f"Created basic {agent.agent_type} agent: {agent.name}"
-            }
+            agent = await self._create_row(user_id, agent_data)
         except ValueError as e:
             if "limit" in str(e).lower():
                 return {
@@ -383,9 +409,17 @@ class BasicAgentService:
                     "message": str(e),
                     "requires_upgrade": True
                 }
-            else:
-                return {
-                    "success": False,
-                    "error": str(e),
-                    "message": f"Failed to create agent: {str(e)}"
-                }
+            return {
+                "success": False,
+                "error": str(e),
+                "message": f"Failed to create agent: {str(e)}"
+            }
+        return {
+            "success": True,
+            "agent_id": str(agent.id),
+            "name": agent.name,
+            "type": agent.agent_type,
+            "model": agent.model,
+            "capabilities": agent.capabilities,
+            "message": f"Created basic {agent.agent_type} agent: {agent.name}"
+        }
