@@ -188,6 +188,9 @@ async def _sweep():
     return rows
 
 
+# Calls the lane's local 8B (confirmed alone on Beast, 3 Dec 2026), so it runs in the gate's serial
+# model phase (make test-lane-model), not in the parallel chains.
+@pytest.mark.requires_lane_model
 @pytest.mark.asyncio
 async def test_every_adapter_call_does_real_work_or_is_in_the_ledger():
     rows = await _sweep()

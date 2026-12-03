@@ -189,6 +189,9 @@ async def _classify(name, db, owner, plan_service):
     return "REAL", ",".join(sorted(result)[:5])
 
 
+# Calls the lane's local 8B (confirmed alone on Beast, 3 Dec 2026), so it runs in the gate's serial
+# model phase (make test-lane-model), not in the parallel chains.
+@pytest.mark.requires_lane_model
 @pytest.mark.asyncio
 async def test_every_mcp_tool_is_not_dead_or_is_in_the_ledger(db, sweep_owner):
     plan_service = _PinnedPlanService(db, PINNED_PLAN_TIER)

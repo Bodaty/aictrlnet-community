@@ -97,6 +97,9 @@ async def _classify(tool, dispatcher, db, dev_user_id):
     return "REAL", type(data).__name__
 
 
+# Calls the lane's local 8B (confirmed alone on Beast, 3 Dec 2026), so it runs in the gate's serial
+# model phase (make test-lane-model), not in the parallel chains.
+@pytest.mark.requires_lane_model
 @pytest.mark.asyncio
 async def test_every_conversation_tool_is_not_dead_or_is_in_the_ledger(db, dev_user_id):
     dispatcher = _dispatcher(db)

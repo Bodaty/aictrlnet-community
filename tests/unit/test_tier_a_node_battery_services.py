@@ -172,28 +172,38 @@ async def _run(row: Row, db, dev_user_id, staged_dir, monkeypatch):
     assert_real(result, required_keys=row.required_keys, allow=row.allow)
 
 
-@pytest.mark.asyncio
-async def test_every_service_row_executes_for_real_or_is_in_the_ledger(db, dev_user_id, staged_dir, monkeypatch, ai_adapters_registered):
-    from core.config import get_settings
-
-    failures, skipped = {}, []
-    model_url = get_settings().OLLAMA_URL
-    model_up = await local_model_answers(model_url)
-    for row in ROWS:
-        if row.alias in NEEDS_LOCAL_MODEL and not model_up:
-            skipped.append(_ids(row))
-            continue
+async def _check_rows(rows, db, dev_user_id, staged_dir, monkeypatch):
+    failures = {}
+    for row in rows:
         try:
             await _run(row, db, dev_user_id, staged_dir, monkeypatch)
         except Exception as e:  # noqa: BLE001 - classified against the ledger
             failures[_ids(row)] = f"{type(e).__name__}: {str(e)[:220]}"
-    print(f"\\ntier-a services: {len(failures)} failing of {len(ROWS)}: {failures}")
-    if skipped:
-        print(f"tier-a services: skipped (nothing answers at OLLAMA_URL={model_url}): {skipped}")
+    print(f"\\ntier-a services: {len(failures)} failing of {len(rows)}: {failures}")
+    ids = {_ids(r) for r in rows}
     new = {k: v for k, v in failures.items() if k not in KNOWN_FAILING_ROWS}
-    fixed = {k: v for k, v in KNOWN_FAILING_ROWS.items() if k not in failures}
+    fixed = {k: v for k, v in KNOWN_FAILING_ROWS.items() if k in ids and k not in failures}
     assert not new, f"NEW service-row failures (file them): {new}"
     assert not fixed, f"FIXED - remove from KNOWN_FAILING_ROWS and close: {fixed}"
+
+
+@pytest.mark.asyncio
+async def test_every_service_row_executes_for_real_or_is_in_the_ledger(db, dev_user_id, staged_dir, monkeypatch, ai_adapters_registered):
+    await _check_rows([r for r in ROWS if r.alias not in NEEDS_LOCAL_MODEL], db, dev_user_id, staged_dir, monkeypatch)
+
+
+# The rows that call the lane's 8B run in the gate's serialized model phase (make test-lane-model),
+# after the parallel chains, with the model idle: queued behind three chains' model traffic the
+# aiProcess row ran past its 300 s node timeout on two of three full gates on 2 Dec 2026.
+@pytest.mark.requires_lane_model
+@pytest.mark.asyncio
+async def test_the_model_rows_execute_for_real_or_are_in_the_ledger(db, dev_user_id, staged_dir, monkeypatch, ai_adapters_registered):
+    from core.config import get_settings
+
+    model_url = get_settings().OLLAMA_URL
+    if not await local_model_answers(model_url):
+        pytest.skip(f"nothing answers at OLLAMA_URL={model_url} (the gate's model phase fails on this skip)")
+    await _check_rows([r for r in ROWS if r.alias in NEEDS_LOCAL_MODEL], db, dev_user_id, staged_dir, monkeypatch)
 
 
 @pytest.mark.asyncio
