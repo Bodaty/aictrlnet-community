@@ -53,6 +53,21 @@ def _app_pool_starts_empty():
         database._engine.sync_engine.dispose(close=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_task_left_in_a_module_holder():
+    """Fail the test that leaves a task in a module-level task set (tests/smoke_common/
+    task_leak_guard.py): the task belongs to this test's loop, and a later test that gathers
+    the set fails on "a different loop", by order. The holders are emptied either way."""
+    from smoke_common.task_leak_guard import check_and_clear
+
+    check_and_clear()  # a leak from a test this guard didn't cover is not this test's
+    yield
+    leaks = check_and_clear()
+    if leaks:
+        pytest.fail("left asyncio tasks in module-level holders (await or cancel them, or "
+                    "use a set of the test's own):\n  " + "\n  ".join(leaks), pytrace=False)
+
+
 @pytest.fixture
 def loop_local_app_sessions(monkeypatch):
     """The app's own sessions (``core.database.get_session_maker``) on a NullPool engine for

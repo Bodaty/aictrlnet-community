@@ -603,6 +603,7 @@ async def _handle_create_workflow(
         "node_count": len(nodes),
         "status": "created",
         "message": f"Created workflow '{workflow.get('name', 'Untitled')}' with {len(nodes)} nodes",
+        **({"warnings": result["warnings"]} if result.get("warnings") else {}),
     }
 
 
@@ -1051,6 +1052,7 @@ async def _handle_nl_to_workflow(
             for n in nodes
         ],
         "status": "created",
+        **({"warnings": result["warnings"]} if result.get("warnings") else {}),
     }
 
 
@@ -2908,6 +2910,7 @@ async def _handle_instantiate_template(
         "workflow_id": str(wf_id) if wf_id is not None else None,
         "name": wf_name,
         "template_id": template_id,
+        **({"warning": workflow["warning"]} if isinstance(workflow, dict) and workflow.get("warning") else {}),
     }
 
 
@@ -5173,15 +5176,27 @@ async def _execute_platform(
     record.completed_at = response.completed_at or datetime.utcnow()
     record.duration_ms = response.duration_ms
     record.estimated_cost = response.cost_estimate or 0
-    await db.commit()
-
-    return {
+    result = {
         id_field: target_id,
         "execution_id": response.execution_id,
         "status": status,
         "output_data": response.output_data,
         "error": response.error,
     }
+    # The platform has run it: failing to record that is a warning, never a failed tool,
+    # which would invite running it on the platform again.
+    try:
+        await db.commit()
+    except Exception as e:
+        logger.error(f"{platform} run {response.execution_id} of {target_id} happened, but recording it failed: {e}")
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        result["warning"] = (
+            f"The run happened on {platform} (execution {response.execution_id}), but recording it "
+            "here failed; it won't appear in this platform's execution history.")
+    return result
 
 
 async def _handle_execute_n8n_workflow(

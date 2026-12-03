@@ -102,74 +102,24 @@ class MCPNode(BaseNode):
 
     async def _caller(self):
         """The principal the workflow runs as: the user who started it."""
-        from core.mcp_access import MCPCaller
-        from models.user import User
-
-        user_id = self._context.get("user_id")
-        tenant_id = self._context.get("tenant_id")
-        is_super = False
-        if user_id:
-            is_super = bool(await self._db.scalar(
-                select(User.is_superuser).where(User.id == str(user_id))))
-        return MCPCaller(
-            user_id=str(user_id) if user_id else None,
-            tenant_id=str(tenant_id) if tenant_id else None,
-            is_superuser=is_super,
-        )
+        return await mcp_caller_for(self._db, self._context.get("user_id"), self._context.get("tenant_id"))
 
     async def _client(self):
         """The MCP client adapter that holds the live server connections."""
-        from api.v1.endpoints.mcp import get_mcp_client
-        return await get_mcp_client()
+        return await _mcp_client()
 
     async def _resolve_server(self, ref: str, *, use: bool):
         """The server named by id or name that the workflow's user may read
         (``use=False``) or use (``use=True``). Anything else is "not found"."""
-        from core.mcp_access import can_read, can_use
-        from models.community_complete import MCPServer
-
-        caller = await self._caller()
-        allowed = can_use if use else can_read
-        rows = (await self._db.execute(
-            select(MCPServer).where(or_(MCPServer.id == str(ref), MCPServer.name == str(ref)))
-        )).scalars().all()
-        visible = [s for s in rows if allowed(s, caller)]
-        if not visible:
-            raise ValueError(f"MCP server '{ref}' not found")
-        if len(visible) > 1:
-            raise ValueError(f"More than one MCP server is named '{ref}'; use its id")
-        return visible[0]
+        return await resolve_mcp_server(self._db, await self._caller(), ref, use=use)
 
     async def _connection(self, server):
-        client = await self._client()
-        connection = client.connections.get(str(server.id))
-        if connection is None:
-            raise ValueError(
-                f"MCP server '{server.name}' is not connected. An administrator "
-                f"connects it with POST /api/v1/mcp/servers/{server.id}/connect."
-            )
-        return client, connection
+        return await mcp_connection(server, client=await self._client())
 
     async def _server_for_tool(self, tool_name: str):
         """The one connected server the workflow may use that offers the tool."""
-        from core.mcp_access import can_use
-        from models.community_complete import MCPServer
-
-        client = await self._client()
-        ids = [sid for sid, conn in client.connections.items()
-               if any(t.name == tool_name for t in conn.tools)]
-        if not ids:
-            raise ValueError(f"No connected MCP server offers tool '{tool_name}'")
-        caller = await self._caller()
-        rows = (await self._db.execute(
-            select(MCPServer).where(MCPServer.id.in_(ids)))).scalars().all()
-        usable = [s for s in rows if can_use(s, caller)]
-        if not usable:
-            raise ValueError(f"No MCP server found with tool '{tool_name}'")
-        if len(usable) > 1:
-            raise ValueError(
-                f"Tool '{tool_name}' is offered by {len(usable)} servers; set server_name")
-        return usable[0]
+        return await mcp_server_for_tool(self._db, await self._caller(), tool_name,
+                                         client=await self._client())
 
     # ------------------------------------------------------------------
     # Operations
@@ -177,24 +127,8 @@ class MCPNode(BaseNode):
 
     async def _run_tool(self, server_ref: Optional[str], tool_name: str,
                         arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if server_ref:
-            server = await self._resolve_server(server_ref, use=True)
-        else:
-            server = await self._server_for_tool(tool_name)
-        client, _ = await self._connection(server)
-
-        result = await client.call_tool(str(server.id), tool_name, arguments)
-        if isinstance(result, dict) and (result.get("error") or result.get("isError")):
-            # A failed call is a failed node, not a completed one carrying an
-            # error payload.
-            raise RuntimeError(
-                f"MCP tool '{tool_name}' failed: {result.get('error') or result.get('content')}"
-            )
-        return {
-            "tool_result": result,
-            "tool_name": tool_name,
-            "server_name": server.name
-        }
+        return await run_mcp_tool(self._db, await self._caller(), server_ref, tool_name, arguments,
+                                  client=await self._client())
 
     async def _execute_tool(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """Execute an MCP tool."""
@@ -421,3 +355,140 @@ class MCPNode(BaseNode):
             raise ValueError("server_name is required for call_server operation")
 
         return True
+
+
+# ----------------------------------------------------------------------
+# Running a tool on a registered MCP server, as a given user. The workflow
+# node and the conversation's execute_mcp_tool both come through here, so the
+# access rules (core.mcp_access) are the same on every route.
+# ----------------------------------------------------------------------
+
+async def mcp_caller_for(db, user_id, tenant_id):
+    """The MCP principal for ``user_id``: superuser status read from the database."""
+    from core.mcp_access import MCPCaller
+    from models.user import User
+
+    is_super = False
+    if user_id:
+        is_super = bool(await db.scalar(select(User.is_superuser).where(User.id == str(user_id))))
+    return MCPCaller(
+        user_id=str(user_id) if user_id else None,
+        tenant_id=str(tenant_id) if tenant_id else None,
+        is_superuser=is_super,
+    )
+
+
+async def _mcp_client():
+    from api.v1.endpoints.mcp import get_mcp_client
+    return await get_mcp_client()
+
+
+async def resolve_mcp_server(db, caller, ref: str, *, use: bool):
+    """The server named by id or name that ``caller`` may read (``use=False``) or use
+    (``use=True``). Anything else is "not found"."""
+    from core.mcp_access import can_read, can_use
+    from models.community_complete import MCPServer
+
+    allowed = can_use if use else can_read
+    rows = (await db.execute(
+        select(MCPServer).where(or_(MCPServer.id == str(ref), MCPServer.name == str(ref)))
+    )).scalars().all()
+    visible = [s for s in rows if allowed(s, caller)]
+    if not visible:
+        raise ValueError(f"MCP server '{ref}' not found")
+    if len(visible) > 1:
+        raise ValueError(f"More than one MCP server is named '{ref}'; use its id")
+    return visible[0]
+
+
+async def mcp_connection(server, *, client=None):
+    client = client or await _mcp_client()
+    connection = client.connections.get(str(server.id))
+    if connection is None:
+        raise ValueError(
+            f"MCP server '{server.name}' is not connected. An administrator "
+            f"connects it with POST /api/v1/mcp/servers/{server.id}/connect."
+        )
+    return client, connection
+
+
+async def mcp_server_for_tool(db, caller, tool_name: str, *, client=None):
+    """The one connected server ``caller`` may use that offers the tool."""
+    from core.mcp_access import can_use
+    from models.community_complete import MCPServer
+
+    client = client or await _mcp_client()
+    ids = [sid for sid, conn in client.connections.items()
+           if any(t.name == tool_name for t in conn.tools)]
+    if not ids:
+        raise ValueError(f"No connected MCP server offers tool '{tool_name}'")
+    rows = (await db.execute(
+        select(MCPServer).where(MCPServer.id.in_(ids)))).scalars().all()
+    usable = [s for s in rows if can_use(s, caller)]
+    if not usable:
+        raise ValueError(f"No MCP server found with tool '{tool_name}'")
+    if len(usable) > 1:
+        raise ValueError(
+            f"Tool '{tool_name}' is offered by {len(usable)} servers; set server_name")
+    return usable[0]
+
+
+async def run_mcp_tool(db, caller, server_ref: Optional[str], tool_name: str,
+                       arguments: Dict[str, Any], *, client=None) -> Dict[str, Any]:
+    """``client`` is the MCP client to use; by default the process's shared one."""
+    if server_ref:
+        server = await resolve_mcp_server(db, caller, server_ref, use=True)
+    else:
+        server = await mcp_server_for_tool(db, caller, tool_name, client=client)
+    client, _ = await mcp_connection(server, client=client)
+
+    result = await client.call_tool(str(server.id), tool_name, arguments)
+    if isinstance(result, dict) and (result.get("error") or result.get("isError")):
+        # A failed call is a failure, not a completion carrying an error payload.
+        raise RuntimeError(
+            f"MCP tool '{tool_name}' failed: {result.get('error') or result.get('content')}"
+        )
+    return {
+        "tool_result": result,
+        "tool_name": tool_name,
+        "server_name": server.name
+    }
+
+
+async def list_mcp_servers(db, caller, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Servers ``caller`` may read: shared ones and their own (all, for a superuser)."""
+    from core.mcp_access import readable
+    from models.community_complete import MCPServer
+
+    query = select(MCPServer).where(readable(MCPServer, caller))
+    if status and status != "all":
+        query = query.where(MCPServer.status == status)
+    rows = (await db.execute(query)).scalars().all()
+    return [{"id": str(s.id), "name": s.name, "status": s.status} for s in rows]
+
+
+async def discover_mcp_tools(db, caller, server_ref: Optional[str], *, query: Optional[str] = None,
+                             limit: int = 10) -> List[Dict[str, Any]]:
+    """Tools offered by the connected servers ``caller`` may read, optionally one server's."""
+    from core.mcp_access import can_read
+    from models.community_complete import MCPServer
+
+    if server_ref:
+        servers = [await resolve_mcp_server(db, caller, server_ref, use=False)]
+    else:
+        client = await _mcp_client()
+        ids = list(client.connections)
+        rows = (await db.execute(select(MCPServer).where(MCPServer.id.in_(ids)))).scalars().all() if ids else []
+        servers = [s for s in rows if can_read(s, caller)]
+    client = await _mcp_client()
+    needle = (query or "").lower()
+    found: List[Dict[str, Any]] = []
+    for server in servers:
+        connection = client.connections.get(str(server.id))
+        for tool in (connection.tools if connection else []):
+            text = f"{tool.name} {getattr(tool, 'description', '') or ''}".lower()
+            if needle and not all(word in text for word in needle.split()):
+                continue
+            found.append({"name": tool.name, "description": getattr(tool, "description", None),
+                          "server_name": server.name})
+    return found[:limit]

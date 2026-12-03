@@ -1,11 +1,15 @@
 """Adapter service for business logic."""
 
+import logging
+import uuid
 from typing import List, Optional, Tuple, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, or_
 
 from models.community import Adapter
 from schemas.adapter import AdapterCreate, AdapterUpdate
+
+logger = logging.getLogger(__name__)
 
 
 class AdapterService:
@@ -248,8 +252,8 @@ class AdapterService:
         Pipeline:
           1. Check adapter exists and is enabled
           2. Validate user has credentials
-          3. Try to execute via adapter registry (runtime instance)
-          4. Fall back to acknowledgment if no runtime instance available
+          3. Execute via the adapter registry's running instance; with none, or if
+             it can't be loaded, report that nothing was sent
         """
         # 1. Look up the adapter in the database
         query = select(Adapter).where(
@@ -274,50 +278,44 @@ class AdapterService:
         # needs credentials the caller hasn't saved waits on adapters declaring that need
         # (.claude/plans/platform-gaps.md, fix-queue "Credential lookups ... ruling").
 
-        # 3. Try to execute via adapter registry
+        # 3. Execute via the adapter registry's running instance. Nothing here queues an
+        # action for later, so the result says what happened: done, failed, or not sent.
+        base = {"adapter_name": adapter_name, "adapter_id": str(adapter.id), "action": action}
         try:
+            from adapters.models import AdapterRequest
             from adapters.registry import adapter_registry
             adapter_instance = await adapter_registry.get_adapter(adapter_name.lower())
-            if adapter_instance:
-                from adapters.models import AdapterRequest
-                # The caller's tenant goes with the request, as a workflow run's does, so
-                # what the adapter records (its what-was-sent audit row) lands in that tenant.
-                from core.tenant_context import get_tenant_id_or_none
-                tenant_id = (getattr(self.db, "info", None) or {}).get("tenant_id") or get_tenant_id_or_none()
-                request = AdapterRequest(
-                    capability=action,
-                    parameters=params,
-                    user_id=user_id,
-                    context={"tenant_id": tenant_id} if tenant_id else {},
-                )
-                response = await adapter_instance.handle_request(request)
-                return {
-                    "success": response.status == "success",
-                    "adapter_name": adapter_name,
-                    "adapter_id": str(adapter.id),
-                    "action": action,
-                    "data": response.data,
-                    "error": response.error,
-                    "duration_ms": response.duration_ms,
-                    "status": "completed",
-                }
         except Exception:
-            # No runtime instance available — fall through to queued response
-            pass
+            # The exception text can carry an adapter's URLs or tokens: logged here only.
+            ref = uuid.uuid4().hex[:12]
+            logger.error(f"Adapter '{adapter_name}' could not be loaded [ref {ref}]", exc_info=True)
+            return {**base, "success": False, "status": "not_sent",
+                    "error": f"Adapter '{adapter_name}' could not be loaded (ref {ref}); nothing was sent."}
+        if not adapter_instance:
+            return {**base, "success": False, "status": "not_sent",
+                    "error": f"Adapter '{adapter_name}' has no running instance; nothing was sent."}
 
-        # 4. Fallback: queue the action (adapter registry doesn't have a running instance)
+        # The caller's tenant goes with the request, as a workflow run's does, so what the
+        # adapter records (its what-was-sent audit row) lands in that tenant.
+        from core.tenant_context import get_tenant_id_or_none
+        tenant_id = (getattr(self.db, "info", None) or {}).get("tenant_id") or get_tenant_id_or_none()
+        request = AdapterRequest(capability=action, parameters=params, user_id=user_id,
+                                 context={"tenant_id": tenant_id} if tenant_id else {})
+        try:
+            response = await adapter_instance.handle_request(request)
+        except Exception:
+            ref = uuid.uuid4().hex[:12]
+            logger.error(f"Adapter '{adapter_name}' action '{action}' failed [ref {ref}]", exc_info=True)
+            return {**base, "success": False, "status": "failed",
+                    "error": (f"Action '{action}' on '{adapter_name}' failed (ref {ref}). It may have reached "
+                              f"the system before failing; check there before retrying.")}
         return {
-            "success": True,
-            "adapter_name": adapter_name,
-            "adapter_id": str(adapter.id),
-            "action": action,
-            "params": params,
-            "message": (
-                f"Action '{action}' queued for adapter '{adapter_name}'. "
-                f"No runtime instance is currently active — the action will execute "
-                f"when the adapter is started."
-            ),
-            "status": "queued",
+            **base,
+            "success": response.status == "success",
+            "data": response.data,
+            "error": response.error,
+            "duration_ms": response.duration_ms,
+            "status": "completed",
         }
 
     async def test_adapter(self, adapter_name: str) -> Dict[str, Any]:

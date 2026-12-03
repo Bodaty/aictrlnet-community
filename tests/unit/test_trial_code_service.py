@@ -26,6 +26,7 @@ from models.subscription import (
     BillingPeriod,
 )
 import services.trial_code_service as tcs
+from core.catalog_rows import get_or_create_catalog_row
 from services.trial_code_service import (
     parse_trial_codes,
     redeem_trial_code,
@@ -91,26 +92,13 @@ def trial_codes_config(monkeypatch):
 
 @pytest.fixture
 async def starter_plan(db):
-    result = await db.execute(
-        select(SubscriptionPlan).where(SubscriptionPlan.name == "business_starter")
-    )
-    plan = result.scalar_one_or_none()
-    created = False
-    if plan is None:
-        plan = SubscriptionPlan(
-            id=str(uuid.uuid4()),
-            name="business_starter",
-            edition="business",
-            display_name="Business Starter (test)",
-            price_monthly=599.0,
-        )
-        db.add(plan)
-        await db.commit()
-        created = True
+    # A shared catalog row: the seeded plan, or one made for it. Never deleted.
+    plan = await get_or_create_catalog_row(
+        db, SubscriptionPlan, {"name": "business_starter"},
+        id=str(uuid.uuid4()), edition="business", display_name="Business Starter (test)",
+        price_monthly=599.0)
+    await db.commit()
     yield plan
-    if created:
-        await db.execute(delete(SubscriptionPlan).where(SubscriptionPlan.id == plan.id))
-        await db.commit()
 
 
 def _mk_user(**kw):

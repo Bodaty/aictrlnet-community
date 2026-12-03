@@ -715,22 +715,32 @@ class WorkflowTemplateService:
         template_record = update_result.scalar_one()
         template_record.usage_count += 1
         
-        await db.commit()
-        await db.refresh(workflow)
-        await db.refresh(workflow_def)
-        
-        # Note: WorkflowMetadataConnector is in Business edition
-        # Template instantiation runs in Community edition
-        # Service connection will happen when accessed through Business edition API
-        
-        return {
+        # The answer is built before the commit, from what the flush assigned: once the
+        # workflow is saved, failing to read it back must not report a failure that a retry
+        # turns into a second workflow.
+        result = {
             "workflow_id": workflow.id,  # Return the instance ID for tracking
             "workflow_definition_id": workflow_def.id,  # Also include definition ID
             "workflow_name": workflow.name,
             "template_id": str(template_id),
             "template_name": template.name,
-            "created_at": workflow.created_at.isoformat() if hasattr(workflow.created_at, 'isoformat') else str(workflow.created_at)
+            "created_at": None,
         }
+        await db.commit()
+        try:
+            await db.refresh(workflow)
+            result["created_at"] = (workflow.created_at.isoformat() if hasattr(workflow.created_at, 'isoformat')
+                                    else str(workflow.created_at))
+        except Exception as exc:
+            logger.error(f"Workflow {result['workflow_id']} was created from template {template_id}, "
+                         f"but reading it back failed: {exc}")
+            result["warning"] = f"The workflow was created; reading it back failed: {exc}"
+
+        # Note: WorkflowMetadataConnector is in Business edition
+        # Template instantiation runs in Community edition
+        # Service connection will happen when accessed through Business edition API
+
+        return result
     
     async def fork_template(
         self,

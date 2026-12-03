@@ -295,20 +295,32 @@ class WorkflowExecutionService:
         if execution.status != WorkflowExecutionStatus.PENDING:
             raise ValueError(f"Execution {execution_id} is not in pending state")
         
-        # Update execution status
+        # Read the definition and build the node rows before anything is committed: a
+        # malformed node used to fail here after the run was already committed RUNNING,
+        # leaving a run that never ran and a failure that invited a second start.
+        workflow_def = await definition_for(self.db, execution)
+        nodes = workflow_def.get("nodes", [])
+        malformed = [i for i, node in enumerate(nodes)
+                     if not isinstance(node, dict) or not node.get("id") or not node.get("type")]
+        if malformed:
+            execution.status = WorkflowExecutionStatus.FAILED
+            execution.completed_at = datetime.utcnow()
+            execution.error_details = {
+                "error": "The workflow definition has steps without an id or type",
+                "node_positions": malformed,
+            }
+            await self.db.commit()
+            raise ValueError(
+                f"Execution {execution_id} not started: steps at positions {malformed} have no id or type"
+            )
+
         execution.status = WorkflowExecutionStatus.RUNNING
         execution.started_at = datetime.utcnow()
-        
+
         # If agent_id provided, assign to specific agent
         if agent_id:
             execution.context["assigned_agent_id"] = str(agent_id)
-        
-        await self.db.commit()
-        
-        # Create node executions for all nodes in workflow
-        workflow_def = await definition_for(self.db, execution)
-        nodes = workflow_def.get("nodes", [])
-        
+
         for node in nodes:
             # Industry-pack templates store node settings under `config`; the demo
             # workflow.json uses `config` too. Fall through so the row's seed
@@ -329,7 +341,8 @@ class WorkflowExecutionService:
                 execution_context=seed_context,
             )
             self.db.add(node_execution)
-        
+
+        # The run and its node rows commit together.
         await self.db.commit()
         
         # Publish event
@@ -360,8 +373,17 @@ class WorkflowExecutionService:
             # Send execution request to agent via IAM
             await self._send_execution_to_agent(execution_id, agent_id)
 
-        await self.db.refresh(execution)
-        return WorkflowExecutionResponse.model_validate(execution)
+        # The run has started: describing it must not turn into a failure, which would
+        # invite a second start.
+        try:
+            await self.db.refresh(execution)
+            return WorkflowExecutionResponse.model_validate(execution)
+        except Exception as exc:
+            logger.error(f"Execution {execution_id} started, but could not be described: {exc}")
+            return WorkflowExecutionResponse.model_construct(
+                id=execution_id, workflow_id=execution.workflow_id,
+                status=WorkflowExecutionStatus.RUNNING, started_at=execution.started_at,
+            )
 
     async def _execute_workflow_locally(
         self, execution_id: uuid.UUID, tenant_id: Optional[str] = None

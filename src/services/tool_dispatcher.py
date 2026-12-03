@@ -42,8 +42,9 @@ _LEGACY_REQUIRED_TOOLS = {
     # list_workflows — legacy returns compact rows with the limit applied; dynamic
     # routing returned 100 raw ORM rows (unserialisable, or ~1 MB once encoded).
     "list_workflows",
-    # MCP — legacy has action-based branching (register/update/remove)
-    "configure_mcp_server",
+    # MCP — the legacy handlers apply the MCP access rules (core.mcp_access) through the
+    # shared client and the /mcp/servers endpoints; there is no service method to route to.
+    "list_mcp_servers", "discover_mcp_tools", "execute_mcp_tool", "configure_mcp_server",
     # Integrations — legacy calls list_adapters (correct method), dynamic calls list_integrations (wrong)
     "list_integrations",
     # Tasks — legacy does user scoping, field remapping (title<->name)
@@ -385,8 +386,8 @@ CORE_TOOLS: Dict[str, ToolDefinition] = {
             },
             "required": []
         },
+        category="integration",
         editions=["community", "business", "enterprise"],
-        handler="mcp_service.list_servers"
     ),
     "discover_mcp_tools": ToolDefinition(
         name="discover_mcp_tools",
@@ -400,8 +401,8 @@ CORE_TOOLS: Dict[str, ToolDefinition] = {
             },
             "required": []
         },
+        category="integration",
         editions=["community", "business", "enterprise"],
-        handler="mcp_service.discover_tools"
     ),
     "execute_mcp_tool": ToolDefinition(
         name="execute_mcp_tool",
@@ -415,8 +416,8 @@ CORE_TOOLS: Dict[str, ToolDefinition] = {
             },
             "required": ["server", "tool", "arguments"]
         },
+        category="integration",
         editions=["community", "business", "enterprise"],
-        handler="mcp_service.execute_tool",
         requires_confirmation=True
     ),
     "configure_mcp_server": ToolDefinition(
@@ -433,8 +434,8 @@ CORE_TOOLS: Dict[str, ToolDefinition] = {
             },
             "required": ["action", "name"]
         },
+        category="integration",
         editions=["community", "business", "enterprise"],
-        handler="mcp_service.configure_server",
         requires_confirmation=True
     ),
 
@@ -1902,13 +1903,6 @@ class ToolDispatcher:
             self._services['nlp_service'] = NLPService(self.db)
             self._services['workflow_execution_service'] = WorkflowExecutionService(self.db)
 
-            # Optional services (may not exist in all configurations)
-            try:
-                from services.mcp_unified import UnifiedMCPService
-                self._services['mcp_service'] = UnifiedMCPService()
-            except ImportError:
-                logger.warning("[v4] MCP service not available")
-
             # Adapter service for integration tools
             try:
                 from services.adapter import AdapterService
@@ -2046,8 +2040,11 @@ class ToolDispatcher:
         dispatcher of the same edition over its OWN database session, bound to
         the turn's tenant, so a cancelled tool can never leave the turn's
         session mid-statement (the turn still has to persist its answer). The
-        tool's session commits only if the tool succeeded and is rolled back
-        otherwise; a failing commit is a failed tool, never a failed turn. On
+        tool's session commits what is still pending if the tool succeeded and
+        rolls it back otherwise. That rollback can't undo what a service already
+        committed itself (services commit on their own; platform gap G119), so
+        a failed or stopped tool may have made some of its changes. A failing
+        final commit is a failed tool, never a failed turn. On
         timeout the tool is cancelled, its session invalidated in the
         background, and a `timeout` ToolResult returned at once — without
         waiting for a tool that ignores cancellation. If the turn itself is
@@ -2083,7 +2080,10 @@ class ToolDispatcher:
                 logger.error(f"[tool-guard] {tool_name}: could not finish its transaction: {exc}")
                 return ToolResult(
                     success=False,
-                    error=f"'{tool_name}' could not save its changes: {exc}",
+                    error=(
+                        f"'{tool_name}' could not save the last of its changes: {exc}. "
+                        "Changes it saved before that stay; check before retrying."
+                    ),
                     error_type="execution_error",
                     recovery_strategy=ToolRecoveryStrategy.FAIL,
                 )
@@ -2251,6 +2251,15 @@ class ToolDispatcher:
         if 'context' in param_names:
             call_kwargs['context'] = context
 
+        # A signature mismatch is decided before the call, by binding the arguments: a
+        # TypeError raised inside the service is the service failing, possibly after it
+        # wrote, and falling back to the legacy route then would run the write again.
+        try:
+            sig.bind(**call_kwargs)
+        except TypeError as e:
+            logger.warning(f"[v4] Dynamic route signature mismatch for {tool.name}: {e}, falling back to legacy")
+            return None
+
         try:
             if inspect.iscoroutinefunction(method):
                 result = await method(**call_kwargs)
@@ -2277,9 +2286,6 @@ class ToolDispatcher:
                 return ToolResult(success=True, data=result)
             else:
                 return ToolResult(success=True, data={"result": result})
-        except TypeError as e:
-            logger.warning(f"[v4] Dynamic route signature mismatch for {tool.name}: {e}, falling back to legacy")
-            return None
         except Exception as e:
             logger.error(f"[v4] Dynamic route failed for {tool.name}: {e}")
             return ToolResult(
@@ -2350,9 +2356,9 @@ class ToolDispatcher:
 
         # MCP tools
         elif tool_name == "list_mcp_servers":
-            return await self._list_mcp_servers(arguments)
+            return await self._list_mcp_servers(arguments, user_id)
         elif tool_name == "discover_mcp_tools":
-            return await self._discover_mcp_tools(arguments)
+            return await self._discover_mcp_tools(arguments, user_id)
         elif tool_name == "execute_mcp_tool":
             return await self._execute_mcp_tool(arguments, user_id)
         elif tool_name == "configure_mcp_server":
@@ -2483,7 +2489,8 @@ class ToolDispatcher:
                 data={
                     "workflow_id": str(result.get('workflow', {}).get('id', '')),
                     "workflow_name": actual_name,
-                    "message": f"Created workflow '{actual_name}' successfully"
+                    "message": f"Created workflow '{actual_name}' successfully",
+                    **({"warnings": result["warnings"]} if result.get("warnings") else {}),
                 }
             )
         except Exception as e:
@@ -2801,32 +2808,27 @@ class ToolDispatcher:
         if not template_id:
             return ToolResult(success=False, error="template_id is required")
 
+        from schemas.workflow_templates import InstantiateTemplateRequest
+
         try:
-            result = await template_service.instantiate_template(
-                self.db,
-                template_id,
-                user_id,
-                workflow_name=workflow_name,
-                customizations=customizations
-            )
+            request = InstantiateTemplateRequest(name=workflow_name, parameters=customizations or {})
+        except ValueError as e:
+            return ToolResult(success=False, error=f"Invalid template request: {e}")
 
-            workflow_id = None
-            if hasattr(result, 'id'):
-                workflow_id = str(result.id)
-            elif isinstance(result, dict):
-                workflow_id = str(result.get('id', result.get('workflow_id', '')))
-
-            return ToolResult(
-                success=True,
-                data={
-                    "workflow_id": workflow_id,
-                    "workflow_name": workflow_name,
-                    "template_id": template_id,
-                    "message": f"Workflow '{workflow_name}' created from template"
-                }
-            )
+        try:
+            result = await template_service.instantiate_template(self.db, template_id, user_id, request)
         except Exception as e:
             return ToolResult(success=False, error=str(e))
+
+        data = {
+            "workflow_id": str(result["workflow_id"]),
+            "workflow_name": result.get("workflow_name") or workflow_name,
+            "template_id": template_id,
+            "message": f"Workflow '{result.get('workflow_name') or workflow_name}' created from template",
+        }
+        if result.get("warning"):
+            data["warnings"] = [result["warning"]]
+        return ToolResult(success=True, data=data)
 
     async def _create_task(self, args: Dict, user_id: str) -> ToolResult:
         """Create a task."""
@@ -3130,91 +3132,105 @@ class ToolDispatcher:
             logger.warning(f"[v4] list_template_categories failed: {e}")
             return ToolResult(success=False, error=str(e))
 
-    async def _list_mcp_servers(self, args: Dict) -> ToolResult:
-        """List MCP servers."""
-        mcp_service = self._services.get('mcp_service')
-        if not mcp_service:
-            return ToolResult(
-                success=True,
-                data={"servers": [], "count": 0, "message": "MCP service not configured"}
-            )
+    async def _mcp_caller(self, user_id: str):
+        from core.tenant_context import get_current_tenant_id
+        from nodes.implementations.mcp_node import mcp_caller_for
+
+        tenant_id = (getattr(self.db, "info", None) or {}).get("tenant_id") or get_current_tenant_id()
+        return await mcp_caller_for(self.db, user_id, tenant_id)
+
+    async def _list_mcp_servers(self, args: Dict, user_id: str) -> ToolResult:
+        """The MCP servers the user may see: shared ones and their own (all, for a superuser)."""
+        from nodes.implementations.mcp_node import list_mcp_servers
 
         try:
-            servers = await mcp_service.list_servers()
-            return ToolResult(
-                success=True,
-                data={
-                    "servers": [{"id": s.id, "name": s.name, "status": s.status} for s in servers],
-                    "count": len(servers)
-                }
-            )
+            servers = await list_mcp_servers(self.db, await self._mcp_caller(user_id),
+                                             status=args.get('status'))
         except Exception as e:
             return ToolResult(success=False, error=str(e))
+        return ToolResult(success=True, data={"servers": servers, "count": len(servers)})
 
-    async def _discover_mcp_tools(self, args: Dict) -> ToolResult:
-        """Discover MCP tools."""
-        mcp_service = self._services.get('mcp_service')
-        if not mcp_service:
-            return ToolResult(
-                success=True,
-                data={"tools": [], "count": 0, "message": "MCP service not configured"}
-            )
+    async def _discover_mcp_tools(self, args: Dict, user_id: str) -> ToolResult:
+        """Tools offered by connected MCP servers the user may see."""
+        from nodes.implementations.mcp_node import discover_mcp_tools
 
         try:
-            tools = await mcp_service.discover_tools(
-                query=args.get('query'),
-                server=args.get('server'),
-                limit=args.get('limit', 10)
-            )
-            return ToolResult(
-                success=True,
-                data={"tools": tools, "count": len(tools)}
-            )
+            tools = await discover_mcp_tools(
+                self.db, await self._mcp_caller(user_id), args.get('server'),
+                query=args.get('query'), limit=args.get('limit') or 10)
         except Exception as e:
             return ToolResult(success=False, error=str(e))
+        return ToolResult(success=True, data={"tools": tools, "count": len(tools)})
 
     async def _execute_mcp_tool(self, args: Dict, user_id: str) -> ToolResult:
-        """Execute an MCP tool."""
-        mcp_service = self._services.get('mcp_service')
-        if not mcp_service:
-            return ToolResult(success=False, error="MCP service not configured")
+        """Run a tool on a registered MCP server the user may use, as the workflow node does."""
+        from nodes.implementations.mcp_node import run_mcp_tool
 
+        tool_name = args.get('tool')
+        if not tool_name:
+            return ToolResult(success=False, error="tool is required")
         try:
-            result = await mcp_service.execute_tool(
-                server=args['server'],
-                tool=args['tool'],
-                arguments=args['arguments']
-            )
-            return ToolResult(success=True, data=result)
+            caller = await self._mcp_caller(user_id)
+            result = await run_mcp_tool(self.db, caller, args.get('server'), tool_name,
+                                        args.get('arguments') or {})
         except Exception as e:
             return ToolResult(success=False, error=str(e))
+        return ToolResult(success=True, data=result)
 
     async def _configure_mcp_server(self, args: Dict, user_id: str) -> ToolResult:
-        """Configure an MCP server."""
-        mcp_service = self._services.get('mcp_service')
-        if not mcp_service:
-            return ToolResult(success=False, error="MCP service not configured")
+        """Register, update or remove an MCP server through the /mcp/servers endpoints.
+
+        The endpoints hold the rules (outbound url checks, stdio is an administrator's, names are
+        per owner, only the owner or a superuser changes a server), so the tool calls them as the
+        user rather than restating them. Update and remove find the server by name among those
+        the user may change; anyone else's is "not found".
+        """
+        from fastapi import HTTPException
+        from pydantic import ValidationError as PydanticValidationError
+
+        from api.v1.endpoints import mcp as mcp_api
+        from models.user import User
+        from nodes.implementations.mcp_node import resolve_mcp_server
+        from schemas.mcp import MCPServerCreate, MCPServerUpdate, MCPTransportType
+
+        action, name = args.get('action'), args.get('name')
+        if action not in ('register', 'update', 'remove'):
+            return ToolResult(success=False, error=f"Unknown action: {action}")
+        if not name:
+            return ToolResult(success=False, error="name is required")
+
+        user = await self.db.get(User, str(user_id)) if user_id else None
+        if user is None:
+            return ToolResult(success=False, error="Configuring an MCP server needs a signed-in user")
 
         try:
-            action = args['action']
             if action == 'register':
-                result = await mcp_service.register_server(
-                    name=args['name'],
+                request = MCPServerCreate(
+                    name=name,
+                    transport_type=MCPTransportType.http_sse if args.get('url') else MCPTransportType.stdio,
                     url=args.get('url'),
-                    api_key=args.get('api_key')
+                    api_key=args.get('api_key'),
+                    server_metadata=args.get('settings') or {},
                 )
-            elif action == 'update':
-                result = await mcp_service.update_server(
-                    name=args['name'],
-                    settings=args.get('settings', {})
-                )
-            elif action == 'remove':
-                result = await mcp_service.remove_server(name=args['name'])
-            else:
-                return ToolResult(success=False, error=f"Unknown action: {action}")
+                server = await mcp_api.register_mcp_server(request, db=self.db, current_user=user)
+                return ToolResult(success=True, data={"server_id": str(server.id), "name": server.name,
+                                                      "message": f"Registered MCP server '{server.name}'"})
 
-            return ToolResult(success=True, data=result)
-        except Exception as e:
+            target = await resolve_mcp_server(self.db, await self._mcp_caller(user_id), name, use=True)
+            if action == 'update':
+                changes = {**(args.get('settings') or {}),
+                           **({"url": args['url']} if args.get('url') else {})}
+                server = await mcp_api.update_mcp_server(
+                    str(target.id), MCPServerUpdate(**changes), db=self.db, current_user=user)
+                return ToolResult(success=True, data={"server_id": str(server.id), "name": server.name,
+                                                      "message": f"Updated MCP server '{server.name}'"})
+
+            await mcp_api.delete_mcp_server(str(target.id), db=self.db, current_user=user)
+            return ToolResult(success=True, data={"server_id": str(target.id), "name": name,
+                                                  "message": f"Removed MCP server '{name}'"})
+        except HTTPException as e:
+            return ToolResult(success=False, error=str(e.detail))
+        except (ValueError, PydanticValidationError) as e:
             return ToolResult(success=False, error=str(e))
 
     async def _get_help(self, args: Dict) -> ToolResult:

@@ -156,6 +156,9 @@ class NLPService:
                 logger.warning(f"Edit intent analysis failed: {e}")
                 edit_intent = {"intent": "unknown", "confidence": 0.5}
 
+        # The workflow this request saved, if any. A failure after the save must answer with
+        # it rather than save a fallback: that made a second workflow per failed request.
+        self._saved_workflow = None
         try:
             # Track intent analysis
             intent_analysis = await self._analyze_intent(prompt)
@@ -488,7 +491,11 @@ class NLPService:
             
         except Exception as e:
             logger.error(f"Error processing natural language: {e}", exc_info=True)
-            # Always return something usable
+            saved = getattr(self, "_saved_workflow", None)
+            if saved is not None:
+                return await self._answer_with_saved_workflow(
+                    saved, e, processing_steps, prompt, edit_intent, is_edit_mode, return_transparency)
+            # Nothing was saved: return something usable
             workflow = await self._create_fallback_workflow(prompt, context, owner_id=user_id)
             if return_transparency:
                 return await self._build_transparency_response(
@@ -1207,10 +1214,12 @@ Return ONLY a single number (the index). Example: 5
             logger.info(
                 f"Skipping duplicate workflow creation (name='{name}', existing id={existing_workflow.id}, age={age_s:.1f}s)"
             )
+            self._saved_workflow = existing_workflow
             return existing_workflow
 
         self.db.add(workflow)
         await self.db.commit()
+        self._saved_workflow = workflow
         await self.db.refresh(workflow)
 
         logger.info(f"Saved workflow definition keys: {list(workflow.definition.keys())}")
@@ -1294,6 +1303,28 @@ Return ONLY a single number (the index). Example: 5
 
         return workflow
     
+    async def _answer_with_saved_workflow(
+        self, workflow, error, processing_steps, prompt, edit_intent, is_edit_mode, return_transparency,
+    ):
+        """The answer when a request failed after its workflow was saved: that workflow, and a warning.
+
+        Never a failure and never a second workflow: the caller would retry and save another.
+        """
+        warning = f"The workflow was saved, but building the rest of the answer failed: {error}"
+        if not return_transparency:
+            return workflow
+        try:
+            response = await self._build_transparency_response(
+                workflow, "saved_then_failed", [], [], {}, 0.3, processing_steps, None, prompt,
+                edit_intent, is_edit_mode=is_edit_mode,
+            )
+        except Exception as build_error:
+            logger.error(f"Could not describe saved workflow {workflow.id}: {build_error}")
+            response = {"workflow": {"id": str(workflow.id), "name": workflow.name},
+                        "generation_method": "saved_then_failed", "is_edit_mode": is_edit_mode}
+        response.setdefault("warnings", []).append(warning)
+        return response
+
     async def _create_fallback_workflow(self, prompt: str, context: Optional[Dict[str, Any]] = None,
                                         owner_id: Optional[str] = None) -> WorkflowDefinition:
         """Create an intelligent fallback workflow based on intent analysis."""
