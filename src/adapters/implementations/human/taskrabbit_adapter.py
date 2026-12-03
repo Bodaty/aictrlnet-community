@@ -71,7 +71,7 @@ class TaskRabbitAdapter(BaseAdapter):
         """Return TaskRabbit adapter capabilities."""
         return [
             AdapterCapability(
-                name="search_taskers",
+                name="search_taskers", idempotent=True,
                 description="Search for available taskers in an area",
                 category="tasker_search", 
                 parameters={
@@ -96,7 +96,7 @@ class TaskRabbitAdapter(BaseAdapter):
                 }
             ),
             AdapterCapability(
-                name="get_task_status",
+                name="get_task_status", idempotent=True,
                 description="Get the status of a task",
                 category="task_management",
                 parameters={
@@ -125,13 +125,13 @@ class TaskRabbitAdapter(BaseAdapter):
                 }
             ),
             AdapterCapability(
-                name="get_categories",
+                name="get_categories", idempotent=True,
                 description="Get available task categories",
                 category="metadata",
                 parameters={}
             ),
             AdapterCapability(
-                name="estimate_cost",
+                name="estimate_cost", idempotent=True,
                 description="Get cost estimate for a task",
                 category="pricing",
                 parameters={

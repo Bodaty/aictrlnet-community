@@ -184,7 +184,7 @@ class AgenticAIAdapter(BaseAdapter):
                 optional_parameters=["context", "tools", "max_iterations", "agent_config"]
             ),
             AdapterCapability(
-                name="get_agent_state",
+                name="get_agent_state", idempotent=True,
                 description="Get current state of the agent including memory",
                 required_parameters=["agent_id"],
                 optional_parameters=["agent_config"]

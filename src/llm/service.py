@@ -77,7 +77,8 @@ class _AdapterProvider:
                 logger.debug(f"Adapter for {key} does not implement ToolCallingMixin")
                 return None
             try:
-                await adapter.initialize()
+                # start(): initialize and mark ready, so calls can go through handle_request.
+                await adapter.start()
                 cls._instances[key] = adapter
                 logger.info(f"Initialized tool-calling adapter for {key}")
             except PHIEgressRefused:
@@ -104,7 +105,7 @@ class _AdapterProvider:
         if adapter is None or not isinstance(adapter, ToolCallingMixin):
             return None
         try:
-            await adapter.initialize()
+            await adapter.start()  # initialize and mark ready, for handle_request
         except PHIEgressRefused:
             raise
         except Exception as e:

@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from adapters.implementations.communication.email_adapter import EmailAdapter
-from adapters.models import AdapterCategory, AdapterConfig, AdapterRequest
+from adapters.models import AdapterCategory, AdapterConfig, AdapterRequest, AdapterResponse
 from services import channel_outbound
 
 
@@ -84,7 +84,8 @@ async def test_channel_outbound_email_no_longer_sends_empty_config(monkeypatch):
     class Recorder(EmailAdapter):
         async def execute(self, request):
             captured["config"] = self.config
-            return SimpleNamespace(status="success", error=None)
+            return AdapterResponse(request_id=request.id, capability=request.capability,
+                                   status="success", duration_ms=0.0)
 
     monkeypatch.setattr(channel_outbound.adapter_registry, "get_adapter_class", lambda n: Recorder)
     monkeypatch.setattr("core.config.get_settings", lambda: _settings(SENDGRID_API_KEY="SG.abc"))
@@ -101,7 +102,8 @@ async def test_channel_outbound_email_falls_back_to_smtp(monkeypatch):
     class Recorder(EmailAdapter):
         async def execute(self, request):
             captured["config"] = self.config
-            return SimpleNamespace(status="success", error=None)
+            return AdapterResponse(request_id=request.id, capability=request.capability,
+                                   status="success", duration_ms=0.0)
 
     monkeypatch.setattr(channel_outbound.adapter_registry, "get_adapter_class", lambda n: Recorder)
     monkeypatch.setattr(

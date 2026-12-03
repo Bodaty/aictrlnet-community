@@ -17,6 +17,14 @@ from adapters.models import AdapterConfig, AdapterCategory, AdapterRequest
 logger = logging.getLogger(__name__)
 
 
+def _raising(request):
+    """A send goes through handle_request (attempted once: not idempotent) and raises the adapter's
+    own exception, as the direct call did: an adapter that fails aborts the send and fails the step
+    to on_error, rather than becoming a quiet per-recipient failure."""
+    request.raise_errors = True
+    return request
+
+
 class NotificationNode(BaseNode):
     """Node for sending notifications through various channels.
 
@@ -193,8 +201,9 @@ class NotificationNode(BaseNode):
             credentials=credentials,
         )
         adapter = adapter_class(config)
-        # Initialize the adapter (creates HTTP client, verifies credentials, etc.)
-        await adapter.initialize()
+        # Start the adapter: initialize (HTTP client, credential check) and mark it ready, so sends go
+        # through handle_request (attempted once: a send is not idempotent).
+        await adapter.start()
         return adapter
 
     def _get_recipients(self, input_data: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -326,7 +335,7 @@ class NotificationNode(BaseNode):
         )
         
         # Send email
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_raising(request))
         
         if response.status == "error":
             raise Exception(f"Email sending failed: {response.error}")
@@ -374,7 +383,7 @@ class NotificationNode(BaseNode):
                 }
             )
             
-            response = await adapter.execute(request)
+            response = await adapter.handle_request(_raising(request))
             results.append({
                 "phone": phone,
                 "success": response.status != "error",
@@ -428,7 +437,7 @@ class NotificationNode(BaseNode):
                 }
             )
             
-            response = await adapter.execute(request)
+            response = await adapter.handle_request(_raising(request))
             results.append({
                 "target": target,
                 "success": response.status != "error",
@@ -478,7 +487,7 @@ class NotificationNode(BaseNode):
                 }
             )
             
-            response = await adapter.execute(request)
+            response = await adapter.handle_request(_raising(request))
             results.append({
                 "channel": channel,
                 "success": response.status != "error",
@@ -532,7 +541,7 @@ class NotificationNode(BaseNode):
                     }
                 )
 
-            response = await adapter.execute(request)
+            response = await adapter.handle_request(_raising(request))
             results.append({
                 "phone": phone,
                 "success": response.status != "error",
@@ -575,7 +584,7 @@ class NotificationNode(BaseNode):
                 }
             )
 
-            response = await adapter.execute(request)
+            response = await adapter.handle_request(_raising(request))
             results.append({
                 "chat_id": chat_id,
                 "success": response.status != "error",
@@ -707,7 +716,7 @@ class NotificationNode(BaseNode):
             }
         )
         
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_raising(request))
         
         if response.status == "error":
             raise Exception(f"Push notification failed: {response.error}")

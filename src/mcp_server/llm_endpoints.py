@@ -141,7 +141,9 @@ async def handle_mcp_embeddings(
                 ),
             )
 
-        response = await adapters[0].execute(
+        # Registry adapters are started; handle_request adds retries (embeddings are idempotent),
+        # metrics and the per-minute limit.
+        response = await adapters[0].handle_request(
             AdapterRequest(
                 capability="embeddings",
                 parameters={"model": model, "input": texts},
@@ -272,11 +274,24 @@ async def handle_mcp_tool_execution(
 
         # Route to appropriate tool handler
         if tool_name == "adapter":
+            # The execute_integration tool's own path (AdapterService.execute_action: the adapter
+            # must exist and be enabled; the call goes through handle_request), as the caller. It
+            # built AdapterService() without its db and called execute_adapter, which exists
+            # nowhere, so every call failed.
+            from core.security import get_current_active_user
             from services.adapter import AdapterService
-            adapter_service = AdapterService()
-            result = await adapter_service.execute_adapter(
-                adapter_id=tool_input.get("adapter_id"),
-                params=tool_input.get("params", {})
+
+            caller = await get_current_active_user(current_user)  # an inactive user is refused
+            adapter_name = tool_input.get("adapter_id") or tool_input.get("adapter")
+            capability = tool_input.get("capability") or tool_input.get("action")
+            if not adapter_name or not capability:
+                raise HTTPException(status_code=422,
+                                    detail="The adapter tool needs 'adapter_id' and 'capability'")
+            result = await AdapterService(db).execute_action(
+                adapter_name=str(adapter_name),
+                action=str(capability),
+                params=tool_input.get("params") or {},
+                user_id=str(getattr(caller, "id", "") or ""),
             )
         elif tool_name == "workflow":
             # The REST execute endpoint itself: its licence check, its access check

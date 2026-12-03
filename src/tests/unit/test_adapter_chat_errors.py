@@ -22,6 +22,11 @@ class _FailingAdapter:
             error="vLLM API error 404: The model `x` does not exist.", duration_ms=3,
         )
 
+    async def handle_request(self, request):
+        # As BaseAdapter.handle_request answers the callers under test (one attempt, raise_errors):
+        # execute()'s own response or exception.
+        return await self.execute(request)
+
 
 async def test_adapter_error_raises_instead_of_returning_empty_text():
     engine = LLMGenerationEngine()

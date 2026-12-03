@@ -169,3 +169,53 @@ async def test_the_rest_mcp_endpoint_creates_the_workflow_owned_by_its_caller():
         db=db, current_user=user)
     assert out.status == "created"
     assert db.added[0].run_as_user_id == "caller-1"
+
+
+# --- The adapter tool ---------------------------------------------------------------------------------
+# It built AdapterService() without its db and called execute_adapter, which exists nowhere: every call
+# failed. It now runs the execute_integration tool's path, AdapterService.execute_action, as the caller.
+
+async def test_the_llm_adapter_tool_runs_the_integration_path_as_its_caller(monkeypatch):
+    from mcp_server.llm_endpoints import handle_mcp_tool_execution
+    from services import adapter as adapter_service
+
+    calls = []
+
+    async def execute_action(self, adapter_name, action, params, user_id):
+        calls.append((self.db, adapter_name, action, params, user_id))
+        return {"success": True, "status": "completed", "data": {"ok": 1}}
+
+    monkeypatch.setattr(adapter_service.AdapterService, "execute_action", execute_action)
+    db = _Db()
+    user = SimpleNamespace(id="caller-1", tenant_id="t1", is_active=True, is_superuser=False)
+    out = await handle_mcp_tool_execution(
+        {"tool": "adapter", "input": {"adapter_id": "slack", "capability": "list_channels", "params": {"limit": 5}}},
+        current_user=user, db=db)
+    assert calls == [(db, "slack", "list_channels", {"limit": 5}, "caller-1")]
+    assert out["result"]["data"] == {"ok": 1}
+
+
+async def test_the_llm_adapter_tool_needs_an_adapter_and_a_capability():
+    from mcp_server.llm_endpoints import handle_mcp_tool_execution
+
+    user = SimpleNamespace(id="caller-1", tenant_id="t1", is_active=True, is_superuser=False)
+    with pytest.raises(HTTPException) as err:
+        await handle_mcp_tool_execution({"tool": "adapter", "input": {"adapter_id": "slack"}},
+                                        current_user=user, db=_Db())
+    assert err.value.status_code == 422
+
+
+async def test_the_llm_adapter_tool_refuses_an_inactive_user(monkeypatch):
+    from mcp_server.llm_endpoints import handle_mcp_tool_execution
+    from services import adapter as adapter_service
+
+    async def execute_action(self, **kwargs):
+        raise AssertionError("an inactive user must not reach the adapter")
+
+    monkeypatch.setattr(adapter_service.AdapterService, "execute_action", execute_action)
+    user = SimpleNamespace(id="caller-1", tenant_id="t1", is_active=False, is_superuser=False)
+    with pytest.raises(HTTPException) as err:
+        await handle_mcp_tool_execution(
+            {"tool": "adapter", "input": {"adapter_id": "slack", "capability": "list_channels"}},
+            current_user=user, db=_Db())
+    assert err.value.status_code == 400

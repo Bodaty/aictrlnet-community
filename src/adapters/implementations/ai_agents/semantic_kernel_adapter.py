@@ -7,110 +7,34 @@ from datetime import datetime
 
 from adapters.agentic_ai_adapter import AgenticAIAdapter
 from adapters.implementations.ai_agents.cascade_errors import cascade_failed_agent, cascade_failed_run
+from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
 
 logger = logging.getLogger(__name__)
 
 
-class CascadingSemanticKernelLLM:
-    """Semantic Kernel-compatible LLM that uses our cascading adapter system."""
-    
-    def __init__(self, cascade_order: List[str] = None):
-        """Initialize with cascade order."""
-        self.cascade_order = cascade_order or [
-            "llm-service",      # Priority 1: Internal LLM Service
-            "ollama",           # Priority 2: Local models
-            "huggingface",      # Priority 3: Model registry
-            "openai",           # Priority 4: Cloud providers
-            "claude",
-            "gemini",
-            "mcp-client"        # Priority 5: External MCP (last resort)
-        ]
-        self.current_adapter = None
-        self.failed_adapters = set()
-        self.kernel_config = {}
-    
-    async def _get_working_adapter(self):
-        """Get the first working adapter from cascade."""
-        for adapter_name in self.cascade_order:
-            if adapter_name in self.failed_adapters:
-                continue
-            
-            try:
-                # Get adapter class from registry
-                adapter_class = adapter_registry.get_adapter_class(adapter_name)
-                if adapter_class:
-                    # Create adapter instance
-                    adapter = adapter_class(self.config)
-                    # Quick health check
-                    try:
-                        result = await adapter.health_check()
-                        if result.get("status") == "healthy":
-                            logger.info(f"Semantic Kernel using {adapter_name} for LLM operations")
-                            return adapter
-                    except:
-                        pass
-            except Exception as e:
-                logger.debug(f"Adapter {adapter_name} not available for Semantic Kernel: {e}")
-                self.failed_adapters.add(adapter_name)
-                continue
-        
-        raise RuntimeError("No working LLM adapter found for Semantic Kernel")
-    
+class CascadingSemanticKernelLLM(ServiceLLM):
+    """Semantic Kernel model calls, through the platform's LLM service (llm_bridge)."""
+
+    framework = "Semantic Kernel"
+
     async def invoke_semantic_function(self, function_name: str, context: Dict[str, Any], **kwargs) -> str:
-        """Invoke a semantic function using cascading adapters."""
-        if not self.current_adapter:
-            self.current_adapter = await self._get_working_adapter()
-        
-        # Build prompt from semantic function and context
-        prompt = self._build_semantic_prompt(function_name, context)
-        
-        try:
-            result = await self.current_adapter.execute({
-                "operation": "generate",
-                "prompt": prompt,
-                "temperature": kwargs.get("temperature", 0.7),
-                "max_tokens": kwargs.get("max_tokens", 1000),
-                "top_p": kwargs.get("top_p", 0.9)
-            })
-            
-            if result.success:
-                return result.data.get("text") or result.data.get("output", "")
-            else:
-                raise Exception(f"Semantic function failed: {result.error}")
-        
-        except Exception as e:
-            logger.warning(f"Semantic Kernel invocation failed with {self.current_adapter.config.name}, trying next: {e}")
-            self.failed_adapters.add(self.current_adapter.config.name)
-            self.current_adapter = None
-            self.current_adapter = await self._get_working_adapter()
-            
-            # Retry with new adapter
-            result = await self.current_adapter.execute({
-                "operation": "generate",
-                "prompt": prompt,
-                "temperature": kwargs.get("temperature", 0.7),
-                "max_tokens": kwargs.get("max_tokens", 1000)
-            })
-            
-            if result.success:
-                return result.data.get("text") or result.data.get("output", "")
-            else:
-                return ""  # Fallback to empty string
-    
+        """Invoke a semantic function."""
+        return await self.generate_text(self._build_semantic_prompt(function_name, context), **kwargs)
+
     def _build_semantic_prompt(self, function_name: str, context: Dict[str, Any]) -> str:
         """Build prompt for semantic function."""
         # Semantic Kernel style prompt building
         prompt_parts = [f"Function: {function_name}"]
-        
+
         if "input" in context:
             prompt_parts.append(f"Input: {context['input']}")
-        
+
         if "variables" in context:
             for key, value in context["variables"].items():
                 prompt_parts.append(f"{key}: {value}")
-        
+
         prompt_parts.append("Output:")
         return "\n".join(prompt_parts)
 
@@ -218,7 +142,7 @@ class SemanticKernelAdapter(AgenticAIAdapter):
                     return {
                         "output": output,
                         "duration_ms": duration_ms,
-                        "model_source": getattr(cascading_llm.current_adapter, 'config', {}).get('name', 'unknown'),
+                        "model_source": getattr(cascading_llm, 'last_model', None) or 'unknown',
                         "agent_type": "semantic_kernel"
                     }
                 except Exception as e:

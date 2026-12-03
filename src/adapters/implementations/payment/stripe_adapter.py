@@ -191,7 +191,7 @@ class StripeAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="list_transactions",
+                name="list_transactions", idempotent=True,
                 description="List transactions with filtering",
                 category="reporting",
                 parameters={
@@ -207,7 +207,7 @@ class StripeAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="list_events",
+                name="list_events", idempotent=True,
                 description="List Stripe events (newest cursor, oldest-first result) for incremental ingestion",
                 category="payment_processing",
                 parameters={

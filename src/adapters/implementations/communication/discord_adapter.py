@@ -80,7 +80,7 @@ class DiscordAdapter(BaseAdapter):
                 bot_info = response.json()
                 logger.info(f"Discord adapter initialized. Bot: {bot_info['username']}#{bot_info['discriminator']}")
             except Exception as e:
-                logger.warning(f"Failed to verify bot token: {str(e)}")
+                logger.warning(f"Failed to verify bot token: {type(e).__name__}")
         
         logger.info("Discord adapter initialized successfully")
     
@@ -205,7 +205,7 @@ class DiscordAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="list_channels",
+                name="list_channels", idempotent=True,
                 description="List channels in a guild",
                 category="channel_management",
                 parameters={
@@ -390,7 +390,7 @@ class DiscordAdapter(BaseAdapter):
             
             # Utility
             AdapterCapability(
-                name="get_guild_info",
+                name="get_guild_info", idempotent=True,
                 description="Get information about a guild",
                 category="utility",
                 parameters={
@@ -403,7 +403,7 @@ class DiscordAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="get_user_info",
+                name="get_user_info", idempotent=True,
                 description="Get information about a user",
                 category="utility",
                 parameters={
@@ -415,7 +415,7 @@ class DiscordAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="health_check",
+                name="health_check", idempotent=True,
                 description="Check Discord API connectivity",
                 category="monitoring",
                 parameters={},

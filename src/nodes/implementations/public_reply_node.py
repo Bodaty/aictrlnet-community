@@ -63,7 +63,7 @@ class PublicReplyNode(BaseNode):
                     reused=bool(verdict.get("reused")))
                 recorded = stored is not None
             except ValueError as e:
-                logger.error("publicReply: verdict for submission %s rejected: %s", submission_id, e)
+                logger.error("publicReply: verdict for submission %s rejected: %s", submission_id, type(e).__name__)
         if recorded is None:
             await public_entry.mark_failed(tenant_id, submission_id)
             raise ValueError("publicReply: no valid verdict under %r; submission marked failed" % (result_key,))
@@ -80,7 +80,8 @@ class PublicReplyNode(BaseNode):
             try:
                 delivery = await send_text("email", reply_to, render_email_text(stored), {"subject": EMAIL_SUBJECT})
             except Exception as e:
-                logger.error("publicReply: email for submission %s raised: %s", submission_id, e, exc_info=True)
+                from core.error_refs import log_failure
+                log_failure(logger, f"publicReply: email for submission {submission_id}", e)
                 out["delivery_reason"] = "exception"
                 return out
             out["delivered"] = bool(delivery.delivered)
@@ -105,5 +106,6 @@ class PublicReplyNode(BaseNode):
                 delivery = await send_text("email", reply_to, public_entry.BUSY_REPLY, {"subject": EMAIL_SUBJECT})
                 out["delivered"] = bool(delivery.delivered)
             except Exception as e:
-                logger.error("publicReply: busy email for submission %s raised: %s", submission_id, e, exc_info=True)
+                from core.error_refs import log_failure
+                log_failure(logger, f"publicReply: busy email for submission {submission_id}", e)
         return out

@@ -273,22 +273,22 @@ class MLServiceAdapter(BaseAdapter):
         """Get adapter capabilities."""
         return [
             AdapterCapability(
-                name="model.ml.classification",
+                name="model.ml.classification", idempotent=True,
                 enabled=True,
                 description="Classification models (RandomForest, XGBoost, etc.)"
             ),
             AdapterCapability(
-                name="model.ml.regression", 
+                name="model.ml.regression", idempotent=True, 
                 enabled=True,
                 description="Regression models (Linear, GradientBoosting, etc.)"
             ),
             AdapterCapability(
-                name="model.timeseries.forecasting",
+                name="model.timeseries.forecasting", idempotent=True,
                 enabled=True,
                 description="Time series forecasting (ARIMA, Prophet, LSTM)"
             ),
             AdapterCapability(
-                name="model.anomaly_detection",
+                name="model.anomaly_detection", idempotent=True,
                 enabled=True,
                 description="Anomaly detection (IsolationForest, Autoencoder)"
             ),

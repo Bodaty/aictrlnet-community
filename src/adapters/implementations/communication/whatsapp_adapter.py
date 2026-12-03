@@ -129,17 +129,14 @@ class WhatsAppAdapter(BaseAdapter):
                 f"Phone: {self.business_account_info['display_phone_number']}"
             )
         except httpx.HTTPStatusError as e:
-            error_body = e.response.text
-            logger.error(
-                f"Failed to verify WhatsApp access token: "
-                f"HTTP {e.response.status_code} - {error_body}"
-            )
+            # The status only: the response body is the API's text, kept out of the log.
+            logger.error(f"Failed to verify WhatsApp access token: HTTP {e.response.status_code}")
             raise ValueError(
                 f"WhatsApp API authentication failed: {e.response.status_code}. "
                 f"Check your access_token and phone_number_id."
             ) from e
         except Exception as e:
-            logger.error(f"Failed to initialize WhatsApp adapter: {str(e)}")
+            logger.error(f"Failed to initialize WhatsApp adapter: {type(e).__name__}")
             raise
 
     async def shutdown(self) -> None:
@@ -324,8 +321,8 @@ class WhatsAppAdapter(BaseAdapter):
                 json=payload,
             )
             if not response.is_success:
-                error_body = response.json() if "application/json" in response.headers.get("content-type", "") else response.text
-                logger.error(f"WhatsApp send_message error {response.status_code} to={to}: {error_body}")
+                # The status only: not the recipient's number, not the API's text.
+                logger.error(f"WhatsApp send_message error {response.status_code}")
                 response.raise_for_status()
             result = response.json()
 
@@ -923,7 +920,7 @@ class WhatsAppAdapter(BaseAdapter):
             return event_data
 
         except Exception as e:
-            logger.error(f"Failed to parse inbound WhatsApp message: {str(e)}")
+            logger.error(f"Failed to parse inbound WhatsApp message: {type(e).__name__}")
             return None
 
     # -------------------------------------------------------------------------

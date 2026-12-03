@@ -183,6 +183,11 @@ class _StubChatAdapter:
             status="success",
         )
 
+    async def handle_request(self, request):
+        # As BaseAdapter.handle_request answers the callers under test (one attempt, raise_errors):
+        # execute()'s own response or exception.
+        return await self.execute(request)
+
 
 def test_resolve_chat_capability_picks_registered_name():
     from llm.generation import resolve_chat_capability

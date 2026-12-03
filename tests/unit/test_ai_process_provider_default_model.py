@@ -104,9 +104,22 @@ async def test_a_step_with_its_own_model_is_never_changed(node, monkeypatch):
     """_call_adapter fills the model only when the step names none."""
     from adapters.models import AdapterCapability, AdapterResponse
 
-    class _Adapter:
+    from adapters.base_adapter import BaseAdapter
+    from adapters.models import AdapterCategory, AdapterConfig, AdapterStatus
+
+    class _Adapter(BaseAdapter):
+        """Ready, as a started adapter is: the step calls it through handle_request."""
+
         def __init__(self):
+            super().__init__(AdapterConfig(name="vllm", category=AdapterCategory.AI))
+            self.status, self._initialized = AdapterStatus.READY, True
             self.requests = []
+
+        async def initialize(self):
+            pass
+
+        async def shutdown(self):
+            pass
 
         def get_capabilities(self):
             return [AdapterCapability(name="generate", description="generate")]

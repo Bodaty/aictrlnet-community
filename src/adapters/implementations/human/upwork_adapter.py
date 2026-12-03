@@ -73,7 +73,7 @@ class UpworkAdapter(BaseAdapter):
         """Return Upwork adapter capabilities."""
         return [
             AdapterCapability(
-                name="search_freelancers",
+                name="search_freelancers", idempotent=True,
                 description="Search for freelancers on Upwork",
                 category="freelancer_search",
                 parameters={
@@ -93,7 +93,7 @@ class UpworkAdapter(BaseAdapter):
                 cost_per_request=0.01
             ),
             AdapterCapability(
-                name="get_freelancer_profile",
+                name="get_freelancer_profile", idempotent=True,
                 description="Get detailed freelancer profile",
                 category="freelancer_management",
                 parameters={
@@ -189,7 +189,7 @@ class UpworkAdapter(BaseAdapter):
                 cost_per_request=0.005
             ),
             AdapterCapability(
-                name="get_job_applications",
+                name="get_job_applications", idempotent=True,
                 description="Get applications for a job",
                 category="job_management",
                 parameters={
@@ -270,12 +270,8 @@ class UpworkAdapter(BaseAdapter):
         start_time = time.time()
         
         try:
-            # Apply rate limiting if configured
-            if self._rate_limiter:
-                async with self._rate_limiter:
-                    response = await self._execute_request(request)
-            else:
-                response = await self._execute_request(request)
+            # BaseAdapter waits on rate_limit_per_minute before each attempt.
+            response = await self._execute_request(request)
             
             # Update metrics
             self.metrics.total_requests += 1

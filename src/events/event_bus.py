@@ -241,25 +241,21 @@ async def notify_channel_on_completion(event_name: str, data: Any):
             duration_ms = data.get("duration_ms", 0)
             text = f"Workflow {workflow_id} completed in {duration_ms}ms."
 
-            from core.phi_outbound import refusal_for
+            # The channel webhook's own send path, with the same arguments its reply uses (the
+            # binding is the inbound message's sender_id plus its platform_metadata): the PHI
+            # refusal, the channel's credentials and its adapter's lifecycle. This built the adapter
+            # as adapter_class({}), which every adapter refused (a dict has no .name), so no
+            # completion notice was ever delivered.
+            from services import channel_outbound
 
-            if refusal_for(channel, text):
-                return
-
-            from adapters.registry import adapter_registry
-            from adapters.models import AdapterRequest as AR
-
-            adapter_class = adapter_registry.get_adapter_class(channel)
-            if not adapter_class:
-                return
-
-            adapter = adapter_class({})
-            await adapter.execute(AR(capability="send_message", parameters={
-                "to": sender_id,
-                "text": text,
-                "chat_id": binding.get("chat_id", sender_id),
-            }))
-            logger.info(f"Sent workflow completion notification via {channel} to {sender_id}")
+            delivery = await channel_outbound.send_text(
+                channel, sender_id, text,
+                platform_metadata={k: v for k, v in binding.items() if k != "sender_id"},
+            )
+            if delivery.delivered:
+                logger.info(f"Sent workflow completion notification via {channel}")
+            else:
+                logger.warning(f"Workflow completion notification via {channel} not sent: {delivery.reason}")
     except Exception as e:
         logger.warning(f"Failed to send channel completion notification: {e}")
 

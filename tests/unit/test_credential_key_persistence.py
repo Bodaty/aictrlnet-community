@@ -35,7 +35,7 @@ covers: credential-key-persistence
 import os
 
 import pytest
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from core.crypto import derive_fernet_key
 
@@ -91,8 +91,8 @@ def test_core_file_backend_key_also_survives_restart(tmp_path):
     from core.services.credential_service import FileCredentialBackend
 
     path = str(tmp_path / "credentials.enc")
-    token = FileCredentialBackend(path).fernet.encrypt(b"secret-value")
-    assert FileCredentialBackend(path).fernet.decrypt(token) == b"secret-value"
+    token = FileCredentialBackend(path).cipher.encrypt(b"secret-value")
+    assert FileCredentialBackend(path).cipher.decrypt(token) == b"secret-value"
 
 
 # --- An explicit key must still win -----------------------------------------
@@ -101,7 +101,12 @@ def test_explicit_key_takes_precedence(tmp_path, monkeypatch):
     """Deriving is the fallback, never an override of real provisioning."""
     monkeypatch.setenv("PLATFORM_CREDENTIAL_KEY", A_REAL_KEY)
     token = _platform_file_backend(tmp_path)._encrypt_data({"k": "v"})
-    assert Fernet(A_REAL_KEY.encode()).decrypt(token.encode())
+    from core.crypto import SecretCipher
+
+    # Opens under the explicit key, and not under the key derivation would have given.
+    assert SecretCipher([A_REAL_KEY]).decrypt(token.encode())
+    with pytest.raises(InvalidToken):
+        SecretCipher([derive_fernet_key("platform-credentials")]).decrypt(token.encode())
 
 
 def test_derived_key_is_deployment_specific(monkeypatch):

@@ -60,6 +60,11 @@ class AdapterCapability(BaseModel):
     async_supported: bool = True
     estimated_duration_seconds: Optional[float] = None
     rate_limit: Optional[int] = None  # requests per minute
+
+    # Whether calling it twice does no more than calling it once (a read, a search, a generation
+    # with no side effect). Only an idempotent capability is retried; anything else (a send, a
+    # create, a payment) is attempted once, so a retry can never duplicate it.
+    idempotent: bool = False
     
     # Cost information
     cost_per_request: Optional[float] = None
@@ -140,6 +145,12 @@ class AdapterRequest(BaseModel):
     
     # Options
     timeout_override: Optional[int] = None
+    # A caller's cap on attempts (1: no retry, e.g. when the caller falls back itself). It can lower
+    # what the capability allows, never raise it: a non-idempotent capability is attempted once.
+    max_attempts: Optional[int] = None
+    # A caller that handles adapter exceptions itself (the AI step: its fallback, its on_error
+    # output's error_type) gets the original exception back instead of an error response.
+    raise_errors: bool = False
     priority: str = "normal"  # low, normal, high
     
     # Context
@@ -210,3 +221,12 @@ class AdapterInfo(BaseModel):
     # Registration
     registered_at: datetime = Field(default_factory=datetime.utcnow)
     last_health_check: Optional[datetime] = None
+
+def probe_config(name: str, category: "AdapterCategory" = None) -> "AdapterConfig":
+    """A config for building an adapter only to read its capabilities or probe its health.
+
+    No credentials: an adapter that needs them reports itself unavailable, which is the truth for
+    an adapter nobody configured. Callers built these probes as ``adapter_class({})``, which every
+    adapter refuses (a dict has no .name), so every probe failed (3 Dec 2026).
+    """
+    return AdapterConfig(name=name, category=category or AdapterCategory.AI)

@@ -82,7 +82,7 @@ class TelegramAdapter(BaseAdapter):
 
             logger.info(f"Telegram adapter initialized for bot: @{self.bot_info['username']}")
         except Exception as e:
-            logger.error(f"Failed to initialize Telegram adapter: {str(e)}")
+            logger.error(f"Failed to initialize Telegram adapter: {type(e).__name__}")
             raise
 
     async def shutdown(self) -> None:
@@ -144,7 +144,7 @@ class TelegramAdapter(BaseAdapter):
                 estimated_duration_seconds=1.5
             ),
             AdapterCapability(
-                name="get_chat_info",
+                name="get_chat_info", idempotent=True,
                 description="Get information about a Telegram chat",
                 category="chat_management",
                 parameters={

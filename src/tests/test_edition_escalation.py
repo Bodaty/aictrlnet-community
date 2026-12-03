@@ -361,6 +361,24 @@ class TestConversationEscalationHandler:
         assert any("Business edition" in s for s in suggestions)
         assert any("pricing" in s.lower() for s in suggestions)
 
+    @pytest.mark.parametrize("feature", ["semantic_search", "ai_governance"])
+    def test_the_upgrade_path_is_always_offered(self, feature):
+        """With or without a workaround, both upgrade lines are among the three suggestions
+        (the cap used to drop pricing whenever a workaround existed)."""
+        handler = ConversationEscalationHandler()
+        boundary = EditionBoundary(
+            boundary_type=BoundaryType.FEATURE_LOCKED,
+            current_edition=EditionTier.COMMUNITY,
+            required_edition=EditionTier.BUSINESS,
+            feature_name=feature,
+            user_intent="do the thing",
+        )
+        suggestions = handler.generate_follow_up_suggestions(
+            boundary, conversation_context={"alternative_intents": ["x"]})
+        assert len(suggestions) <= 3
+        assert "Tell me more about Business edition" in suggestions
+        assert "What are the pricing options?" in suggestions
+
     def test_format_for_chat_ui(self):
         """Test UI formatting for chat interface."""
         handler = ConversationEscalationHandler()

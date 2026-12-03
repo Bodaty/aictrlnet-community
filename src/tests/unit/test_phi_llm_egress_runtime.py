@@ -218,6 +218,11 @@ async def test_call_adapter_chat_retry_does_not_mask_refusal():
         async def execute(self, request):
             raise PHIEgressRefused(f"{PHI_REFUSAL_MARKER} no")
 
+        async def handle_request(self, request):
+            # As BaseAdapter.handle_request answers the callers under test (one attempt, raise_errors):
+            # execute()'s own response or exception.
+            return await self.execute(request)
+
     node = AIProcessNode(NodeConfig(id="n", name="ai", type=NodeType.TASK, parameters={}))
     with pytest.raises(PHIEgressRefused):
         await node._call_adapter(_RefusingAdapter(), "generate", {"prompt": "x", "model": "m"})

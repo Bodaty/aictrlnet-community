@@ -81,7 +81,7 @@ class OpenClawAdapter(AgenticAIAdapter):
         return [
             # Governance integration capabilities
             AdapterCapability(
-                name="evaluate_action",
+                name="evaluate_action", idempotent=True,
                 description="Evaluate an OpenClaw tool action through Q/G/S/M governance",
                 category="governance",
                 required_parameters=["action_type", "target"],
@@ -148,7 +148,7 @@ class OpenClawAdapter(AgenticAIAdapter):
                 cost_per_request=0.01,
             ),
             AdapterCapability(
-                name="list_channels",
+                name="list_channels", idempotent=True,
                 description="List available OpenClaw messaging channels",
                 category="discovery",
                 required_parameters=[],
@@ -156,7 +156,7 @@ class OpenClawAdapter(AgenticAIAdapter):
                 cost_per_request=0.0,
             ),
             AdapterCapability(
-                name="list_skills",
+                name="list_skills", idempotent=True,
                 description="List available OpenClaw skills",
                 category="discovery",
                 required_parameters=[],

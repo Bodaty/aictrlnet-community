@@ -133,18 +133,20 @@ async def send_text(
     adapter = None
     try:
         adapter = adapter_class(adapter_config)
-        if adapter_name != "email":  # the others send through a client initialize() opens
-            await adapter.initialize()
-        response = await adapter.execute(AdapterRequest(capability=capability, parameters=params))
+        # start(): mark ready, initializing the channel adapters (they send through a client
+        # initialize() opens; email sends through its own connection, so it skips the SMTP test
+        # login). The send goes through handle_request, attempted once: a send is not idempotent.
+        await adapter.start(initialize=adapter_name != "email")
+        # raise_errors: a raised send lands in the except below, whose reason names the error's type
+        # only (the text may carry the message); an error response still reports its own error.
+        response = await adapter.handle_request(
+            AdapterRequest(capability=capability, parameters=params, raise_errors=True))
     except Exception as e:
         logger.warning(f"Failed to send via {channel_type}: {type(e).__name__}")
         return Delivery(False, f"{channel_type} send failed: {type(e).__name__}")
     finally:
-        if adapter is not None and adapter_name != "email":
-            try:
-                await adapter.shutdown()
-            except Exception as e:
-                logger.debug(f"{channel_type} adapter shutdown failed: {type(e).__name__}")
+        if adapter is not None:
+            await adapter.stop()  # shutdown and deregister; never raises
     if getattr(response, "status", "success") == "error":
         return Delivery(False, response.error or f"{channel_type} send failed")
     return Delivery(True)

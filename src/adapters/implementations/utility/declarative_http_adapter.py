@@ -150,6 +150,8 @@ class DeclarativeHTTPAdapter(BaseAdapter):
             caps.append(
                 AdapterCapability(
                     name=spec["name"],
+                    # Reads retry; anything else is attempted once (a retried POST could repeat it).
+                    idempotent=spec.get("http_method", "GET").upper() in ("GET", "HEAD"),
                     description=spec.get("description", spec["name"]),
                     parameters=params,
                     required_parameters=required,

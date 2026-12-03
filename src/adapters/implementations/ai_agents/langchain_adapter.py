@@ -12,6 +12,7 @@ import httpx
 # Import the base AgenticAIAdapter
 from adapters.agentic_ai_adapter import AgenticAIAdapter
 from adapters.implementations.ai_agents.cascade_errors import cascade_failed_agent, cascade_failed_run
+from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition, AdapterRequest
 from adapters.registry import adapter_registry
 
@@ -30,103 +31,30 @@ COMMUNITY_DAILY_LIMIT = 100
 COMMUNITY_RATE_LIMIT_KEY = "langchain_community_rate_limit"
 
 
-class CascadingLLM:
-    """LangChain-compatible LLM that uses our cascading adapter system."""
-    
-    def __init__(self, cascade_order: List[str] = None, config: Dict[str, Any] = None):
-        """Initialize with cascade order."""
-        self.config = config or {}
-        self.cascade_order = cascade_order or [
-            "llm-service",      # Priority 1: Internal LLM Service
-            "ollama",           # Priority 2: Local models
-            "huggingface",      # Priority 3: Model registry
-            "openai",           # Priority 4: Cloud providers
-            "claude",
-            "gemini",
-            "mcp-client"        # Priority 5: External MCP (last resort)
-        ]
-        self.current_adapter = None
-        self.failed_adapters = set()  # Track failed adapters to avoid retrying
-    
-    async def _get_working_adapter(self):
-        """Get the first working adapter from cascade."""
-        for adapter_name in self.cascade_order:
-            if adapter_name in self.failed_adapters:
-                continue  # Skip previously failed adapters
-                
-            try:
-                # Get adapter class from registry
-                adapter_class = adapter_registry.get_adapter_class(adapter_name)
-                if adapter_class:
-                    # Create adapter instance
-                    adapter = adapter_class(self.config)
-                    # Quick health check
-                    try:
-                        result = await adapter.health_check()
-                        if result.get("status") == "healthy":
-                            logger.info(f"Using {adapter_name} for LLM operations")
-                            return adapter
-                    except:
-                        pass
-            except Exception as e:
-                logger.debug(f"Adapter {adapter_name} not available: {e}")
-                self.failed_adapters.add(adapter_name)
-                continue
-        
-        raise RuntimeError("No working LLM adapter found in cascade")
-    
+class CascadingLLM(ServiceLLM):
+    """LangChain model calls, through the platform's LLM service (llm_bridge)."""
+
+    framework = "LangChain"
+
     async def agenerate(self, prompts: List[str], **kwargs):
         """Async generate for LangChain compatibility."""
-        if not self.current_adapter:
-            self.current_adapter = await self._get_working_adapter()
-        
-        responses = []
-        for prompt in prompts:
-            try:
-                result = await self.current_adapter.execute({
-                    "operation": "generate",
-                    "prompt": prompt,
-                    "temperature": kwargs.get("temperature", 0.7),
-                    "max_tokens": kwargs.get("max_tokens", 1000)
-                })
-                
-                # Extract text from result
-                if result.success:
-                    text = result.data.get("text") or result.data.get("output", "")
-                    responses.append(text)
-                else:
-                    raise Exception(f"Generation failed: {result.error}")
-                    
-            except Exception as e:
-                logger.warning(f"Generation failed with {self.current_adapter.config.name}, trying next: {e}")
-                self.failed_adapters.add(self.current_adapter.config.name)
-                self.current_adapter = None
-                self.current_adapter = await self._get_working_adapter()
-                
-                # Retry with new adapter
-                result = await self.current_adapter.execute({
-                    "operation": "generate",
-                    "prompt": prompt,
-                    "temperature": kwargs.get("temperature", 0.7),
-                    "max_tokens": kwargs.get("max_tokens", 1000)
-                })
-                
-                if result.success:
-                    text = result.data.get("text") or result.data.get("output", "")
-                    responses.append(text)
-                else:
-                    responses.append("")  # Fallback to empty string
-        
-        # Return in LangChain expected format
-        from langchain.schema import LLMResult, Generation
+        responses = [await self.generate_text(prompt, **kwargs) for prompt in prompts]
+
+        # LangChain's result types when LangChain is installed. This cascade is the path the adapter
+        # takes when it isn't (no edition's requirements carry it), so it must not need them.
+        try:
+            from langchain.schema import LLMResult, Generation
+        except ImportError:
+            from types import SimpleNamespace
+            return SimpleNamespace(generations=[[SimpleNamespace(text=text) for text in responses]])
         generations = [[Generation(text=text) for text in responses]]
         return LLMResult(generations=generations)
-    
+
     def generate(self, prompts: List[str], **kwargs):
         """Sync generate for LangChain compatibility."""
         loop = asyncio.get_event_loop()
         return loop.run_until_complete(self.agenerate(prompts, **kwargs))
-    
+
     def __call__(self, prompt: str, **kwargs):
         """Make the LLM callable for LangChain."""
         result = self.generate([prompt], **kwargs)
@@ -316,13 +244,13 @@ class LangChainAdapter(AgenticAIAdapter):
                                 request_type="execute",
                                 duration_ms=duration_ms,
                                 success=True,
-                                metadata={"cascading": True, "adapter_used": getattr(cascading_llm.current_adapter, 'config', {}).get('name', 'unknown')}
+                                metadata={"cascading": True, "adapter_used": getattr(cascading_llm, 'last_model', None) or 'unknown'}
                             )
                         
                         return {
                             "output": text,
                             "duration_ms": duration_ms,
-                            "model_source": getattr(cascading_llm.current_adapter, 'config', {}).get('name', 'unknown'),
+                            "model_source": getattr(cascading_llm, 'last_model', None) or 'unknown',
                             "daily_usage": self._get_daily_usage(user_id),
                             "daily_limit": COMMUNITY_DAILY_LIMIT
                         }

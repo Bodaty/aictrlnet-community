@@ -7,93 +7,22 @@ from datetime import datetime
 
 from adapters.agentic_ai_adapter import AgenticAIAdapter
 from adapters.implementations.ai_agents.cascade_errors import cascade_failed_agent, cascade_failed_run
+from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
 
 logger = logging.getLogger(__name__)
 
 
-class CascadingCrewAILLM:
-    """CrewAI-compatible LLM that uses our cascading adapter system."""
-    
-    def __init__(self, cascade_order: List[str] = None):
-        """Initialize with cascade order."""
-        self.cascade_order = cascade_order or [
-            "llm-service",      # Priority 1: Internal LLM Service
-            "ollama",           # Priority 2: Local models
-            "huggingface",      # Priority 3: Model registry
-            "openai",           # Priority 4: Cloud providers
-            "claude",
-            "gemini",
-            "mcp-client"        # Priority 5: External MCP (last resort)
-        ]
-        self.current_adapter = None
-        self.failed_adapters = set()
-    
-    async def _get_working_adapter(self):
-        """Get the first working adapter from cascade."""
-        for adapter_name in self.cascade_order:
-            if adapter_name in self.failed_adapters:
-                continue
-            
-            try:
-                # Get adapter class from registry
-                adapter_class = adapter_registry.get_adapter_class(adapter_name)
-                if adapter_class:
-                    # Create adapter instance
-                    adapter = adapter_class(self.config)
-                    # Quick health check
-                    try:
-                        result = await adapter.health_check()
-                        if result.get("status") == "healthy":
-                            logger.info(f"CrewAI using {adapter_name} for LLM operations")
-                            return adapter
-                    except:
-                        pass
-            except Exception as e:
-                logger.debug(f"Adapter {adapter_name} not available for CrewAI: {e}")
-                self.failed_adapters.add(adapter_name)
-                continue
-        
-        raise RuntimeError("No working LLM adapter found for CrewAI")
-    
+class CascadingCrewAILLM(ServiceLLM):
+    """CrewAI model calls, through the platform's LLM service (llm_bridge)."""
+
+    framework = "CrewAI"
+
     async def complete(self, prompt: str, **kwargs) -> str:
-        """Complete text for CrewAI agents."""
-        if not self.current_adapter:
-            self.current_adapter = await self._get_working_adapter()
-        
-        try:
-            result = await self.current_adapter.execute({
-                "operation": "generate",
-                "prompt": prompt,
-                "temperature": kwargs.get("temperature", 0.7),
-                "max_tokens": kwargs.get("max_tokens", 1000)
-            })
-            
-            if result.success:
-                return result.data.get("text") or result.data.get("output", "")
-            else:
-                raise Exception(f"Generation failed: {result.error}")
-        
-        except Exception as e:
-            logger.warning(f"CrewAI generation failed with {self.current_adapter.config.name}, trying next: {e}")
-            self.failed_adapters.add(self.current_adapter.config.name)
-            self.current_adapter = None
-            self.current_adapter = await self._get_working_adapter()
-            
-            # Retry with new adapter
-            result = await self.current_adapter.execute({
-                "operation": "generate",
-                "prompt": prompt,
-                "temperature": kwargs.get("temperature", 0.7),
-                "max_tokens": kwargs.get("max_tokens", 1000)
-            })
-            
-            if result.success:
-                return result.data.get("text") or result.data.get("output", "")
-            else:
-                return ""  # Fallback to empty string
-    
+        """Complete a prompt for CrewAI."""
+        return await self.generate_text(prompt, **kwargs)
+
     async def run_task(self, task: str, context: Dict[str, Any] = None) -> str:
         """Run a task for CrewAI agents."""
         # Format task with context
@@ -101,7 +30,7 @@ class CascadingCrewAILLM:
             prompt = f"Task: {task}\nContext: {context}\nResponse:"
         else:
             prompt = f"Task: {task}\nResponse:"
-        
+
         return await self.complete(prompt)
 
 
@@ -274,7 +203,7 @@ class CrewAIAdapter(AgenticAIAdapter):
                     return {
                         "output": output,
                         "duration_ms": duration_ms,
-                        "model_source": getattr(cascading_llm.current_adapter, 'config', {}).get('name', 'unknown'),
+                        "model_source": getattr(cascading_llm, 'last_model', None) or 'unknown',
                         "agent_type": "crewai"
                     }
                 except Exception as e:

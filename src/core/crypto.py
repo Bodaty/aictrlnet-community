@@ -3,9 +3,12 @@
 import hashlib
 import json
 import base64
-from typing import Any, Dict, Optional
-from cryptography.fernet import Fernet, MultiFernet
+from typing import Any, Dict, Optional, Sequence, Union
+from cryptography.exceptions import InvalidTag
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.backends import default_backend
 import os
@@ -150,16 +153,85 @@ def derive_fernet_key(purpose: str) -> str:
     return key
 
 
-# Initialize Fernet cipher
+_V2 = b"v2:"
+_NONCE_BYTES = 12
+
+
+def _aes_256_key(fernet_key: str) -> bytes:
+    """The 256-bit AES-GCM key for a store, from that store's existing Fernet key.
+
+    HKDF-SHA256 over the Fernet key's 32 raw bytes, so no key variable changes
+    and each store keeps its own key."""
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=b"aictrlnet-aes-256-gcm-v2"
+    ).derive(base64.urlsafe_b64decode(fernet_key))
+
+
+class SecretCipher:
+    """AES-256-GCM for everything written; reads AES-256-GCM and Fernet tokens.
+
+    A drop-in for Fernet/MultiFernet (encrypt, decrypt, rotate; failures raise
+    InvalidToken). Built from the store's Fernet keys, the first being current:
+    new tokens are ``v2:`` + url-safe base64(12-byte nonce + ciphertext) under the
+    first key's AES-256 key, and tokens under any listed key still decrypt.
+    Fernet is AES-128, which CNSA 2.0 does not accept (PQ-2 in
+    .claude/plans/post-quantum-readiness-plan.md).
+    """
+
+    def __init__(self, fernet_keys: Sequence[Union[str, bytes]]):
+        keys = [k.decode() if isinstance(k, bytes) else k for k in fernet_keys]
+        if not keys:
+            raise ValueError("SecretCipher needs at least one key")
+        self._fernet = MultiFernet([Fernet(k.encode()) for k in keys])
+        self._aead = [AESGCM(_aes_256_key(k)) for k in keys]
+
+    def encrypt(self, data: bytes) -> bytes:
+        nonce = os.urandom(_NONCE_BYTES)
+        return _V2 + base64.urlsafe_b64encode(nonce + self._aead[0].encrypt(nonce, data, None))
+
+    def decrypt(self, token: Union[str, bytes], ttl: Optional[int] = None) -> bytes:
+        token = token.encode() if isinstance(token, str) else token
+        if not token.startswith(_V2):
+            return self._fernet.decrypt(token, ttl)
+        try:
+            raw = base64.urlsafe_b64decode(token[len(_V2):])
+        except (ValueError, TypeError):
+            raise InvalidToken
+        if len(raw) <= _NONCE_BYTES:
+            raise InvalidToken
+        for aead in self._aead:
+            try:
+                return aead.decrypt(raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], None)
+            except InvalidTag:
+                continue
+        raise InvalidToken
+
+    def rotate(self, token: Union[str, bytes]) -> bytes:
+        """Re-encrypt under the current key with AES-256-GCM."""
+        return self.encrypt(self.decrypt(token))
+
+    def is_current(self, token: Union[str, bytes]) -> bool:
+        """True when the token is AES-256-GCM under the current key."""
+        token = token.encode() if isinstance(token, str) else token
+        if not token.startswith(_V2):
+            return False
+        try:
+            raw = base64.urlsafe_b64decode(token[len(_V2):])
+            self._aead[0].decrypt(raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], None)
+            return True
+        except (ValueError, TypeError, InvalidTag):
+            return False
+
+
+# Initialize the cipher
 _cipher = None
 _announced_encryption_source = False
 
 
-def get_cipher() -> MultiFernet:
+def get_cipher() -> SecretCipher:
     """Cipher for encrypt_data/decrypt_data.
 
-    A MultiFernet, not a Fernet: it encrypts with the FIRST key and decrypts
-    with ANY of them. That is what lets a deployment start using a real key
+    It encrypts with the FIRST key and decrypts with ANY of them. That is what lets a deployment start using a real key
     without re-encrypting — rows written under the old source-visible key still
     decrypt via the legacy entry, while everything new is written under the
     configured one.
@@ -167,10 +239,10 @@ def get_cipher() -> MultiFernet:
     global _cipher, _announced_encryption_source
     if _cipher is None:
         legacy = _pbkdf2_key(_LEGACY_PASSWORD, _LEGACY_SALT)
-        keys = [Fernet(ENCRYPTION_KEY.encode())]
+        keys = [ENCRYPTION_KEY]
         if ENCRYPTION_KEY != legacy:
-            keys.append(Fernet(legacy.encode()))
-        _cipher = MultiFernet(keys)
+            keys.append(legacy)
+        _cipher = SecretCipher(keys)
 
         if not _announced_encryption_source:
             _announced_encryption_source = True
@@ -211,7 +283,7 @@ def _mfa_fernet_key(material: str) -> str:
         return base64.urlsafe_b64encode(hashlib.sha256(material.encode()).digest()).decode()
 
 
-def _purpose_cipher(purpose: str, configured, dev_default: str, as_fernet_key) -> MultiFernet:
+def _purpose_cipher(purpose: str, configured, dev_default: str, as_fernet_key) -> SecretCipher:
     """Encrypt with the deployment's key for `purpose`; also decrypt the dev default.
 
     An explicitly configured key is used as-is. The committed dev default is
@@ -226,28 +298,28 @@ def _purpose_cipher(purpose: str, configured, dev_default: str, as_fernet_key) -
         primary = as_fernet_key(configured)
     else:
         primary = _derive(purpose, ENCRYPTION_KEY)
-    keys = [Fernet(primary.encode())]
+    keys = [primary]
     if primary != legacy:
-        keys.append(Fernet(legacy.encode()))
-    return MultiFernet(keys)
+        keys.append(legacy)
+    return SecretCipher(keys)
 
 
-def mfa_cipher(configured) -> MultiFernet:
+def mfa_cipher(configured) -> SecretCipher:
     """Cipher for MFA secrets and backup codes (MFA_ENCRYPTION_KEY)."""
     from core.config import _ENCRYPTION_KEY_DEFAULTS
     return _purpose_cipher("mfa", configured, _ENCRYPTION_KEY_DEFAULTS["MFA_ENCRYPTION_KEY"], _mfa_fernet_key)
 
 
-def oauth2_cipher(configured) -> MultiFernet:
+def oauth2_cipher(configured) -> SecretCipher:
     """Cipher for OAuth2 provider client secrets and account tokens (OAUTH2_ENCRYPTION_KEY)."""
     from core.config import _ENCRYPTION_KEY_DEFAULTS
     return _purpose_cipher("oauth2", configured, _ENCRYPTION_KEY_DEFAULTS["OAUTH2_ENCRYPTION_KEY"], _as_text)
 
 
-_phi_ciphers: Dict[str, Fernet] = {}
+_phi_ciphers: Dict[str, SecretCipher] = {}
 
 
-def phi_cipher(tenant_id: str) -> Fernet:
+def phi_cipher(tenant_id: str) -> SecretCipher:
     """Cipher for PHI the HIPAA adapter encrypts on a tenant's behalf.
 
     The key is derived from ENCRYPTION_KEY for this purpose and this tenant, so
@@ -257,8 +329,19 @@ def phi_cipher(tenant_id: str) -> Fernet:
     if not tenant_id:
         raise ValueError("phi_cipher needs a tenant")
     if tenant_id not in _phi_ciphers:
-        _phi_ciphers[tenant_id] = Fernet(_derive(f"hipaa-phi:{tenant_id}", ENCRYPTION_KEY).encode())
+        _phi_ciphers[tenant_id] = SecretCipher([_derive(f"hipaa-phi:{tenant_id}", ENCRYPTION_KEY)])
     return _phi_ciphers[tenant_id]
+
+
+_state_cipher: Optional[SecretCipher] = None
+
+
+def state_cipher() -> SecretCipher:
+    """Cipher for Business state entries flagged is_encrypted, under its own key."""
+    global _state_cipher
+    if _state_cipher is None:
+        _state_cipher = SecretCipher([_derive("state-entries", ENCRYPTION_KEY)])
+    return _state_cipher
 
 
 def tenant_hmac_key(purpose: str, tenant_id: str) -> bytes:

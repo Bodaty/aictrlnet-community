@@ -190,7 +190,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
         """Return OpenAI adapter capabilities."""
         return [
             AdapterCapability(
-                name="answer",
+                name="answer", idempotent=True,
                 description=(
                     "Answer a query with live web search and return the answer "
                     "text plus the source URLs cited (GEO answer-engine contract)"
@@ -208,7 +208,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                 estimated_duration_seconds=8.0,
             ),
             AdapterCapability(
-                name="chat_completion",
+                name="chat_completion", idempotent=True,
                 description="Generate chat completions using OpenAI models",
                 category="text_generation",
                 parameters={
@@ -224,7 +224,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.01  # Approximate
             ),
             AdapterCapability(
-                name="embeddings",
+                name="embeddings", idempotent=True,
                 description="Generate embeddings for text",
                 category="embeddings",
                 parameters={
@@ -237,7 +237,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0001
             ),
             AdapterCapability(
-                name="image_generation",
+                name="image_generation", idempotent=True,
                 description="Generate images from text prompts",
                 category="image_generation",
                 parameters={
@@ -253,7 +253,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.04
             ),
             AdapterCapability(
-                name="moderation",
+                name="moderation", idempotent=True,
                 description="Check content for policy violations",
                 category="moderation",
                 parameters={

@@ -11,6 +11,7 @@ import httpx
 from datetime import datetime
 
 from .models import ModelTier, ModelProvider
+from adapters.models import probe_config
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ class EnhancedModelSelector:
                     adapter_class = adapter_registry.get_adapter_class(adapter_name)
                     if adapter_class:
                         # Create adapter instance
-                        adapter = adapter_class({})
+                        adapter = adapter_class(probe_config(adapter_name))
                         # Check health
                         health = await adapter.health_check()
                         if health.get("status") == "healthy":

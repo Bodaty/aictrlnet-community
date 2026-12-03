@@ -40,6 +40,11 @@ class _StubAdapter:
             duration_ms=1.0,
         )
 
+    async def handle_request(self, request):
+        # As BaseAdapter.handle_request answers the callers under test (one attempt, raise_errors):
+        # execute()'s own response or exception.
+        return await self.execute(request)
+
 
 @pytest.fixture
 def node(monkeypatch):

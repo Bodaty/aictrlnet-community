@@ -145,9 +145,10 @@ async def test_saving_again_replaces_the_alert(people):
 async def test_limits_and_thresholds_fire_against_recorded_platform_spend(people):
     a, _ = people
     [credential] = await _admin(
+        # The credential carries its owner's tenant (RLS sweep 4); the execution copies it by trigger.
         "INSERT INTO platform_credentials (name, platform, auth_method, encrypted_data, user_id, is_shared, "
-        "created_at, updated_at, execution_count) VALUES ('budget test', 'n8n', 'api_key', 'x', :u, false, now(), "
-        "now(), 0) RETURNING id", {"u": a["id"]})
+        "created_at, updated_at, execution_count, tenant_id) VALUES ('budget test', 'n8n', 'api_key', 'x', :u, "
+        "false, now(), now(), 0, :t) RETURNING id", {"u": a["id"], "t": a["tenant_id"]})
     await _admin(
         "INSERT INTO platform_executions (workflow_id, node_id, execution_id, platform, external_workflow_id, "
         "credential_id, input_data, status, started_at, estimated_cost, metadata) VALUES "

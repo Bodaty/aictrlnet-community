@@ -122,7 +122,7 @@ class LlamaCppAdapter(BaseAdapter):
     def get_capabilities(self) -> List[AdapterCapability]:
         return [
             AdapterCapability(
-                name="ocr_page",
+                name="ocr_page", idempotent=True,
                 description="Read one page image into Markdown with a local llama.cpp vision/OCR model",
                 category="vision",
                 parameters={
@@ -137,7 +137,7 @@ class LlamaCppAdapter(BaseAdapter):
                 cost_per_request=0.0,
             ),
             AdapterCapability(
-                name="chat",
+                name="chat", idempotent=True,
                 description="Chat completion against a local llama-server",
                 category="text_generation",
                 parameters={
@@ -151,7 +151,7 @@ class LlamaCppAdapter(BaseAdapter):
                 cost_per_request=0.0,
             ),
             AdapterCapability(
-                name="health_check",
+                name="health_check", idempotent=True,
                 description="Report whether the llama-server endpoint is up and its model is loaded",
                 category="metadata",
                 parameters={},

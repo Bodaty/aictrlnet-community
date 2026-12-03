@@ -80,7 +80,7 @@ class EmailAdapter(BaseAdapter):
                 
             logger.info(f"Email adapter initialized with {self.smtp_host}:{self.smtp_port}")
         except Exception as e:
-            logger.error(f"Failed to initialize email adapter: {str(e)}")
+            logger.error(f"Failed to initialize email adapter: {type(e).__name__}")
             raise
     
     async def shutdown(self) -> None:
@@ -208,7 +208,7 @@ class EmailAdapter(BaseAdapter):
                 duration_ms=duration_ms,
             )
         except Exception as e:
-            logger.error(f"Failed to send email via SendGrid: {str(e)}")
+            logger.error(f"Failed to send email via SendGrid: {type(e).__name__}")
             return AdapterResponse(
                 request_id=request.id,
                 capability=request.capability,
@@ -298,7 +298,7 @@ class EmailAdapter(BaseAdapter):
             )
             
         except Exception as e:
-            logger.error(f"Failed to send email: {str(e)}")
+            logger.error(f"Failed to send email: {type(e).__name__}")
             return AdapterResponse(
                 request_id=request.id,
                 capability=request.capability,

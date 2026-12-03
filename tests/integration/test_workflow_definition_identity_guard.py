@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from smoke_common.db_probe import require_database
@@ -41,8 +41,9 @@ _DB_URL = os.environ.get(
     "DATABASE_URL", "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet",
 )
 _TENANT = "test-tenant-wf-identity"
-_ADMIN = {"id": "admin", "tenant_id": _TENANT, "is_superuser": True}
-_STAFF = {"id": "staff", "tenant_id": _TENANT, "is_superuser": False}
+# Real users: a created workflow runs as its creator (run_as_user_id references users, 3443966f).
+_ADMIN = {"id": str(uuid.uuid4()), "tenant_id": _TENANT, "is_superuser": True}
+_STAFF = {"id": str(uuid.uuid4()), "tenant_id": _TENANT, "is_superuser": False}
 
 
 @pytest_asyncio.fixture
@@ -62,9 +63,19 @@ async def db():
 async def ids(db: AsyncSession):
     async def _purge():
         await db.execute(delete(WorkflowDefinition).where(WorkflowDefinition.tenant_id == _TENANT))
+        await db.execute(text("SET LOCAL app.is_admin = 'true'"))
+        await db.execute(text("DELETE FROM users WHERE id IN (:a, :s)"), {"a": _ADMIN["id"], "s": _STAFF["id"]})
         await db.commit()
 
     await _purge()
+    await db.execute(text("SET LOCAL app.is_admin = 'true'"))
+    for user in (_ADMIN, _STAFF):
+        await db.execute(text(
+            "INSERT INTO users (id, email, username, hashed_password, is_active, is_superuser, tenant_id, "
+            "created_at, updated_at) VALUES (:id, :email, :id, 'x', true, :su, :t, now(), now())"),
+            {"id": user["id"], "email": f"{user['id']}@wf-identity.example.com", "su": user["is_superuser"],
+             "t": _TENANT})
+    await db.commit()
     phi, plain = str(uuid.uuid4()), str(uuid.uuid4())
     db.add_all([
         WorkflowDefinition(id=phi, name="phi-probe", tenant_id=_TENANT, active=True,
@@ -211,7 +222,7 @@ async def test_the_assistant_cannot_rename_a_phi_workflow(db, ids):
         result = await dispatcher._update_workflow(
             {"workflow_id": ids["phi"], "name": "renamed",
              "description": "Reads the front desk's incoming faxes and files them for staff to check"},
-            "admin", {})
+            _ADMIN["id"], {})
     assert not result.success and result.data["status_code"] == 422
     assert (await _row(db, ids["phi"])).name == "phi-probe"
 

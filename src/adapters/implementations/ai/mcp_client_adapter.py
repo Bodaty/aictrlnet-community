@@ -718,7 +718,7 @@ class MCPClientAdapter(BaseAdapter):
         """Get adapter capabilities."""
         return [
             AdapterCapability(
-                name="mcp.list_tools",
+                name="mcp.list_tools", idempotent=True,
                 description="List available tools from connected MCP servers",
                 parameters={}
             ),
@@ -732,12 +732,12 @@ class MCPClientAdapter(BaseAdapter):
                 }
             ),
             AdapterCapability(
-                name="mcp.list_resources",
+                name="mcp.list_resources", idempotent=True,
                 description="List available resources from MCP servers",
                 parameters={}
             ),
             AdapterCapability(
-                name="mcp.read_resource",
+                name="mcp.read_resource", idempotent=True,
                 description="Read a resource from an MCP server",
                 parameters={
                     "server_name": "string",

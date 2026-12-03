@@ -9,7 +9,7 @@ import aiofiles
 import httpx
 from pathlib import Path
 
-from ..base_node import BaseNode
+from ..base_node import AdapterCallError, BaseNode
 from ..models import NodeConfig
 from events.event_bus import event_bus
 from adapters.registry import adapter_registry
@@ -51,7 +51,7 @@ class DataSourceNode(BaseNode):
         elif source_type == "api":
             output_data = await self._load_from_api()
         elif source_type == "database":
-            output_data = await self._load_from_database()
+            output_data = await self._load_from_database(context)
         elif source_type == "static":
             output_data = await self._load_static_data()
         elif source_type == "input":
@@ -220,7 +220,7 @@ class DataSourceNode(BaseNode):
             else:
                 return {"data": {"response": data}}
     
-    async def _load_from_database(self) -> Dict[str, Any]:
+    async def _load_from_database(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Load data from database using adapter."""
         adapter_id = self.config.parameters.get("adapter_id")
         if not adapter_id:
@@ -230,31 +230,24 @@ class DataSourceNode(BaseNode):
         if not query:
             raise ValueError("query parameter is required for database source")
         
-        # Get database adapter class from registry
-        adapter_class = adapter_registry.get_adapter_class(adapter_id)
-        if not adapter_class:
+        if not adapter_registry.get_adapter_class(adapter_id):
             raise ValueError(f"Database adapter {adapter_id} not found")
-        
-        # Create adapter instance
-        adapter = adapter_class({})
-        
-        # Execute query
-        from adapters.models import AdapterRequest
-        request = AdapterRequest(
-            capability="query",
-            parameters={
-                "query": query,
-                "params": self.config.parameters.get("query_params", {})
-            }
-        )
-        
-        response = await adapter.execute(request)
-        
-        if response.status == "error":
-            raise Exception(f"Database query failed: {response.error}")
-        
+
+        # BaseNode.call_adapter: the adapter built from a config with the run's resolved
+        # credentials, started, and called through handle_request with the run's identity. This
+        # built it as adapter_class({}), which every adapter refused (a dict has no .name), with no
+        # credentials, so a database data source never ran.
+        try:
+            data = await self.call_adapter(
+                adapter_id, "query",
+                {"query": query, "params": self.config.parameters.get("query_params", {})},
+                context=context,
+            )
+        except AdapterCallError as e:
+            raise Exception(f"Database query failed: {e}") from e
+
         # Extract rows from response
-        rows = response.data.get("rows", [])
+        rows = (data or {}).get("rows", [])
         return {"data": rows}
     
     async def _load_static_data(self) -> Dict[str, Any]:

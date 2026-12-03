@@ -840,9 +840,9 @@ Return ONLY the JSON array, no other text or explanation."""
                     else:
                         raise ValueError(f"Unknown provider: {provider}")
 
-                    # Initialize the adapter
+                    # Start the adapter (initialize, then ready for handle_request)
                     logger.info(f"Initializing {provider.value} adapter for workflow generation...")
-                    await adapter.initialize()
+                    await adapter.start()
 
                     # Build adapter request with workflow-specific prompt
                     from adapters.models import AdapterRequest
@@ -863,8 +863,12 @@ Return ONLY the JSON array, no other text or explanation."""
                         }
                     )
 
-                    # Execute request
-                    response = await adapter.execute(adapter_request)
+                    # Through handle_request (metrics, the per-minute limit), attempted once (the
+                    # provider fallback here is the retry), raising the adapter's own exception as
+                    # the direct call did: the caller turns it into OrgKeyCallFailed on an org key.
+                    adapter_request.max_attempts = 1
+                    adapter_request.raise_errors = True
+                    response = await adapter.handle_request(adapter_request)
 
                     # Extract text from response - handle different adapter formats
                     text = ""
@@ -924,10 +928,7 @@ Return ONLY the JSON array, no other text or explanation."""
                     raise ValueError(f"Adapter for {provider.value} not available: {e}")
                 finally:
                     if adapter is not None:
-                        try:
-                            await adapter.shutdown()
-                        except Exception as cleanup_error:
-                            logger.warning(f"Error cleaning up {provider.value} adapter: {cleanup_error}")
+                        await adapter.stop()  # shutdown and deregister; never raises
 
         except Exception as e:
             if api_key:
@@ -1201,15 +1202,12 @@ Return ONLY the JSON array, no other text or explanation."""
                 if adapter is None:
                     raise ValueError(f"No adapter available for {provider.value}")
 
-                # Direct adapters need explicit init and cleanup
-                await adapter.initialize()
+                # Direct adapters need explicit start and cleanup
+                await adapter.start()
                 try:
                     return await self._execute_adapter_chat(adapter, request, model, provider)
                 finally:
-                    try:
-                        await adapter.shutdown()
-                    except Exception as cleanup_error:
-                        logger.warning(f"Error cleaning up {provider.value} adapter: {cleanup_error}")
+                    await adapter.stop()
             else:
                 # Cached adapter — no init/shutdown needed
                 return await self._execute_adapter_chat(adapter, request, model, provider)
@@ -1294,7 +1292,11 @@ Return ONLY the JSON array, no other text or explanation."""
             }
         )
 
-        response = await adapter.execute(adapter_request)
+        # Through handle_request (metrics, the per-minute limit), attempted once (the caller's
+        # fallback chain is the retry), raising the adapter's own exception as the direct call did.
+        adapter_request.max_attempts = 1
+        adapter_request.raise_errors = True
+        response = await adapter.handle_request(adapter_request)
         if getattr(response, "status", "success") == "error":
             # An error must reach the caller (fallback chain, turn ladder), not
             # become an empty "successful" answer (spec §7.3 R9).

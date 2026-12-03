@@ -111,7 +111,7 @@ class TwilioAdapter(BaseAdapter):
             logger.error(f"Failed to verify Twilio credentials: HTTP {e.response.status_code}")
             raise ValueError(f"Twilio authentication failed: {e.response.status_code}") from e
         except Exception as e:
-            logger.error(f"Failed to initialize Twilio adapter: {str(e)}")
+            logger.error(f"Failed to initialize Twilio adapter: {type(e).__name__}")
             raise
 
     async def shutdown(self) -> None:
@@ -193,7 +193,7 @@ class TwilioAdapter(BaseAdapter):
                 cost_currency="USD",
             ),
             AdapterCapability(
-                name="get_message",
+                name="get_message", idempotent=True,
                 description="Retrieve details of a sent or received Twilio message",
                 category="messaging",
                 parameters={

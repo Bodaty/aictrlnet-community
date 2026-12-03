@@ -222,7 +222,7 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
         """Return Claude adapter capabilities."""
         return [
             AdapterCapability(
-                name="answer",
+                name="answer", idempotent=True,
                 description=(
                     "Answer a query with Claude's web_search server tool and "
                     "return the answer text plus the source URLs cited (GEO "
@@ -239,7 +239,7 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                 estimated_duration_seconds=8.0,
             ),
             AdapterCapability(
-                name="chat_completion",
+                name="chat_completion", idempotent=True,
                 description="Generate chat completions using Claude models",
                 category="text_generation",
                 parameters={
@@ -256,7 +256,7 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.015  # Approximate for Claude 3
             ),
             AdapterCapability(
-                name="text_completion",
+                name="text_completion", idempotent=True,
                 description="Generate text completions (legacy format)",
                 category="text_generation",
                 parameters={
@@ -270,7 +270,7 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.01
             ),
             AdapterCapability(
-                name="analyze_image",
+                name="analyze_image", idempotent=True,
                 description="Analyze images with Claude Vision",
                 category="vision",
                 parameters={

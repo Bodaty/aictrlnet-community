@@ -177,7 +177,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
         """Return Ollama adapter capabilities."""
         return [
             AdapterCapability(
-                name="generate",
+                name="generate", idempotent=True,
                 description="Generate text using Ollama models",
                 category="text_generation",
                 parameters={
@@ -195,7 +195,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0  # Local models are free
             ),
             AdapterCapability(
-                name="chat",
+                name="chat", idempotent=True,
                 description="Chat with Ollama models",
                 category="chat",
                 parameters={
@@ -210,7 +210,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="embeddings",
+                name="embeddings", idempotent=True,
                 description="Generate embeddings using Ollama models",
                 category="embeddings",
                 parameters={
@@ -224,7 +224,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="list_models",
+                name="list_models", idempotent=True,
                 description="List available Ollama models",
                 category="utility",
                 parameters={},
@@ -234,7 +234,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="show_model",
+                name="show_model", idempotent=True,
                 description="Get information about a specific model",
                 category="utility",
                 parameters={
@@ -271,7 +271,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="health_check",
+                name="health_check", idempotent=True,
                 description="Check Ollama server health",
                 category="monitoring",
                 parameters={},

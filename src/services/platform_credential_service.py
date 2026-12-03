@@ -6,9 +6,8 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 import logging
-from cryptography.fernet import Fernet
 
-from core.crypto import derive_fernet_key
+from core.crypto import SecretCipher, derive_fernet_key
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -83,7 +82,8 @@ class EnvironmentBackend(CredentialBackend):
 class FileBackend(CredentialBackend):
     """File-based backend for credentials.
 
-    Credentials are encrypted at rest using Fernet (AES-128-CBC + HMAC-SHA256).
+    Credentials are encrypted at rest with AES-256-GCM (core.crypto.SecretCipher); tokens
+    written earlier with Fernet still decrypt.
     The file stores {key: encrypted_token} rather than plaintext. This mirrors
     DatabaseBackend's encryption model. The encryption key comes from the
     `PLATFORM_CREDENTIAL_KEY` env var; a dev-only key is auto-generated if
@@ -100,22 +100,22 @@ class FileBackend(CredentialBackend):
         self._ensure_file_exists()
 
     def _init_encryption(self):
-        """Initialize Fernet cipher. Mirrors DatabaseBackend._init_encryption()."""
+        """Initialize the cipher. Mirrors DatabaseBackend._init_encryption()."""
         # Falls back to a key derived from SECRET_KEY rather than a fresh random
         # one, so credentials written before a restart are still readable after
         # it. No compose file or deploy script sets this variable.
         encryption_key = os.environ.get("PLATFORM_CREDENTIAL_KEY") or derive_fernet_key(
             "platform-credentials"
         )
-        self.cipher = Fernet(encryption_key.encode())
+        self.cipher = SecretCipher([encryption_key])
 
     def _encrypt_data(self, data: Dict[str, Any]) -> str:
-        """Encrypt a credential dict into a Fernet token string."""
+        """Encrypt a credential dict into a token string."""
         json_data = json.dumps(data)
         return self.cipher.encrypt(json_data.encode()).decode()
 
     def _decrypt_data(self, encrypted_data: str) -> Dict[str, Any]:
-        """Decrypt a Fernet token string back into a credential dict."""
+        """Decrypt a token string back into a credential dict."""
         try:
             decrypted = self.cipher.decrypt(encrypted_data.encode())
             return json.loads(decrypted.decode())
@@ -201,7 +201,7 @@ class DatabaseBackend(CredentialBackend):
         encryption_key = os.environ.get("PLATFORM_CREDENTIAL_KEY") or derive_fernet_key(
             "platform-credentials"
         )
-        self.cipher = Fernet(encryption_key.encode())
+        self.cipher = SecretCipher([encryption_key])
     
     def _encrypt_data(self, data: Dict[str, Any]) -> str:
         """Encrypt credential data"""

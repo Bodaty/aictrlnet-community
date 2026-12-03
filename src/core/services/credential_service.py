@@ -10,12 +10,11 @@ import json
 import base64
 import logging
 from typing import Dict, Any, Optional
-from cryptography.fernet import Fernet
 from sqlalchemy import select
 from abc import ABC, abstractmethod
 
 from core.config import get_settings
-from core.crypto import derive_fernet_key
+from core.crypto import SecretCipher, derive_fernet_key
 from core.database import get_db
 from models.platform_integration import PlatformCredential
 from core.exceptions import CredentialNotFoundError, CredentialDecryptionError
@@ -87,15 +86,15 @@ class FileCredentialBackend(CredentialBackend):
     
     def __init__(self, file_path: str, encryption_key: Optional[str] = None):
         self.file_path = file_path
-        self.fernet = None
+        self.cipher = None
         
         if encryption_key:
-            self.fernet = Fernet(encryption_key.encode() if isinstance(encryption_key, str) else encryption_key)
+            self.cipher = SecretCipher([encryption_key])
         else:
             # Derived rather than random, so a credential written before a restart
             # can still be read after one. Previously this generated a fresh key
             # per process and said so only at INFO.
-            self.fernet = Fernet(derive_fernet_key("credential-service").encode())
+            self.cipher = SecretCipher([derive_fernet_key("credential-service")])
             
         # Ensure directory exists
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
@@ -110,7 +109,7 @@ class FileCredentialBackend(CredentialBackend):
             with open(self.file_path, 'rb') as f:
                 encrypted_data = f.read()
                 if encrypted_data:
-                    decrypted = self.fernet.decrypt(encrypted_data)
+                    decrypted = self.cipher.decrypt(encrypted_data)
                     return json.loads(decrypted)
         except Exception as e:
             raise CredentialDecryptionError(f"Failed to load credentials: {str(e)}")
@@ -119,7 +118,7 @@ class FileCredentialBackend(CredentialBackend):
     def _save_data(self, data: Dict[str, Any]):
         """Encrypt and save credential data"""
         try:
-            encrypted = self.fernet.encrypt(json.dumps(data).encode())
+            encrypted = self.cipher.encrypt(json.dumps(data).encode())
             with open(self.file_path, 'wb') as f:
                 f.write(encrypted)
         except Exception as e:
@@ -159,7 +158,7 @@ class DatabaseCredentialBackend(CredentialBackend):
     """Database storage with encryption (for cloud deployments)"""
 
     def __init__(self, encryption_key: str, db_session_factory=None):
-        self.fernet = Fernet(encryption_key.encode() if isinstance(encryption_key, str) else encryption_key)
+        self.cipher = SecretCipher([encryption_key])
         self.db_session_factory = db_session_factory or get_db
 
     async def get_credentials(self, platform: str, credential_id: str) -> Dict[str, Any]:
@@ -178,7 +177,7 @@ class DatabaseCredentialBackend(CredentialBackend):
                     raise CredentialNotFoundError(f"Credentials not found for {platform}:{credential_id}")
 
                 # Decrypt the credentials
-                decrypted = self.fernet.decrypt(credential.encrypted_data.encode())
+                decrypted = self.cipher.decrypt(credential.encrypted_data.encode())
                 return json.loads(decrypted)
             finally:
                 await db.close()
@@ -188,7 +187,7 @@ class DatabaseCredentialBackend(CredentialBackend):
         async for db in self.db_session_factory():
             try:
                 # Encrypt credentials
-                encrypted = self.fernet.encrypt(json.dumps(credentials).encode()).decode()
+                encrypted = self.cipher.encrypt(json.dumps(credentials).encode()).decode()
 
                 # Check if credential exists
                 result = await db.execute(

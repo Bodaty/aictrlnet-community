@@ -524,17 +524,15 @@ class UsageTracker:
             # Track daily usage specifically for rate limiting
             daily_key = f"ai_agent_daily:{tenant_id}:{datetime.utcnow().strftime('%Y%m%d')}"
             self.cache = await get_cache()
-            
-            # Increment daily counter
-            daily_count = await self.cache.increment(daily_key)
-            
-            # Set expiry to end of day if this is the first request
-            if daily_count == 1:
-                seconds_until_midnight = (
-                    datetime.utcnow().replace(hour=23, minute=59, second=59) - 
-                    datetime.utcnow()
-                ).total_seconds()
-                await self.cache.expire(daily_key, int(seconds_until_midnight))
+
+            # Increment the daily counter, expiring at the end of the day. It called
+            # self.cache.expire(), which RedisCache doesn't have, on the first request of each day,
+            # so with Redis up every tenant's first LangChain run of the day failed.
+            seconds_until_midnight = (
+                datetime.utcnow().replace(hour=23, minute=59, second=59) -
+                datetime.utcnow()
+            ).total_seconds()
+            await self.cache.incr_with_ttl(daily_key, max(1, int(seconds_until_midnight)))
         
         # Log significant AI agent requests
         if not success:

@@ -11,6 +11,7 @@ from sqlalchemy import select, and_, desc
 import httpx
 import logging
 
+from core.crypto import decrypt_data, encrypt_data
 from core.ssrf import validate_outbound_url
 
 from models import Webhook, WebhookDelivery, User
@@ -50,8 +51,12 @@ class WebhookService:
             description=data.description,
             url=str(data.url),
             events=data.events,
-            secret=data.secret,
-            custom_headers=data.custom_headers,
+            # Both are secrets, so neither is stored in clear (PQ-2): the signing
+            # secret is encrypted in place, the header values go to
+            # auth_value_encrypted, and custom_headers keeps nothing.
+            secret=encrypt_data(data.secret) if data.secret else None,
+            custom_headers={},
+            auth_value_encrypted=encrypt_data(data.custom_headers) if data.custom_headers else None,
             max_retries=data.max_retries,
             retry_delay_seconds=data.retry_delay_seconds,
             timeout_seconds=data.timeout_seconds
@@ -144,6 +149,10 @@ class WebhookService:
                 webhook.consecutive_failures = 0
                 webhook.last_failure_at = None
                 value = str(value)  # Convert HttpUrl to string
+            if field == 'custom_headers':
+                webhook.custom_headers = {}
+                webhook.auth_value_encrypted = encrypt_data(value) if value else None
+                continue
             setattr(webhook, field, value)
         
         webhook.updated_at = datetime.utcnow()
@@ -481,17 +490,30 @@ class WebhookService:
             "X-Webhook-Delivery": str(webhook.total_deliveries + 1)
         }
         
-        # Add custom headers
-        if webhook.custom_headers:
+        # Add custom headers: encrypted since PQ-2; a row written before keeps them
+        # in custom_headers until rotate_encryption_keys.py moves them.
+        if webhook.auth_value_encrypted:
+            headers.update(decrypt_data(webhook.auth_value_encrypted))
+        elif webhook.custom_headers:
             headers.update(webhook.custom_headers)
         
         # Add HMAC signature if secret is configured
         if webhook.secret:
-            signature = self._calculate_signature(webhook.secret, payload)
+            signature = self._calculate_signature(self._signing_secret(webhook.secret), payload)
             headers["X-Webhook-Signature"] = signature
         
         return headers
     
+    @staticmethod
+    def _signing_secret(stored: str) -> str:
+        """The signing secret. Encrypted since PQ-2; a value that doesn't decrypt is
+        one written in clear before, which the rotation script encrypts."""
+        try:
+            secret = decrypt_data(stored)
+        except ValueError:
+            return stored
+        return secret if isinstance(secret, str) else stored
+
     def _calculate_signature(self, secret: str, payload: Dict[str, Any]) -> str:
         """Calculate HMAC-SHA256 signature for payload."""
         payload_bytes = json.dumps(payload, sort_keys=True).encode('utf-8')

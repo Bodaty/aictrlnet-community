@@ -106,8 +106,7 @@ class TestRLSPolicies:
                 name="Tenant A Workflow",
                 description="Test workflow",
                 tenant_id=TENANT_A,
-                definition={},
-                status="active"
+                definition={}
             )
             session.add(workflow)
             await session.commit()
@@ -140,8 +139,7 @@ class TestRLSPolicies:
                 name="Tenant A Workflow",
                 description="Test workflow",
                 tenant_id=TENANT_A,
-                definition={},
-                status="active"
+                definition={}
             )
             session.add(workflow)
             await session.commit()
@@ -175,8 +173,7 @@ class TestRLSPolicies:
                 name="Original Name",
                 description="Test workflow",
                 tenant_id=TENANT_A,
-                definition={},
-                status="active"
+                definition={}
             )
             session.add(workflow)
             await session.commit()
@@ -224,16 +221,14 @@ class TestRLSPolicies:
                 name="Tenant A Workflow",
                 description="Test",
                 tenant_id=TENANT_A,
-                definition={},
-                status="active"
+                definition={}
             )
             workflow_b = WorkflowDefinition(
                 id=workflow_b_id,
                 name="Tenant B Workflow",
                 description="Test",
                 tenant_id=TENANT_B,
-                definition={},
-                status="active"
+                definition={}
             )
             session.add(workflow_a)
             session.add(workflow_b)
@@ -276,8 +271,7 @@ class TestRLSListQueries:
                         name=f"{tenant} Workflow {i}",
                         description="Test",
                         tenant_id=tenant,
-                        definition={},
-                        status="active"
+                        definition={}
                     )
                     session.add(workflow)
             await session.commit()
@@ -316,8 +310,10 @@ class TestTenantContextIntegration:
                 text("SELECT current_setting('app.current_tenant_id', true)")
             )
             value = result.scalar()
-            # When context is None, nothing should be set
-            assert value is None or value == ""
+            # Every connection starts in the default tenant (419fc7aa): with FORCE ROW LEVEL
+            # SECURITY an unset tenant fails every query. Writers never stamp it as a fallback
+            # (writer_tenant raises WriterTenantUnbound).
+            assert value == DEFAULT_TENANT_ID
             break
 
     @pytest.mark.asyncio

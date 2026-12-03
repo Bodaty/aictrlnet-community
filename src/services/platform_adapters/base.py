@@ -255,7 +255,9 @@ class BasePlatformAdapter(ABC):
         error_msg = f"{type(error).__name__}: {str(error)}"
         if context:
             error_msg = f"{context}: {error_msg}"
-        self.logger.error(error_msg, exc_info=True)
+        # The log gets the type and a ref, never the message, which can carry the request.
+        from core.error_refs import log_failure
+        log_failure(self.logger, context or "Platform adapter call", error)
         return error_msg
     
     async def _measure_response_time(self, func, *args, **kwargs) -> Tuple[Any, int]:

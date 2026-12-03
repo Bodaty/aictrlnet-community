@@ -36,7 +36,8 @@ class MockAdapter(BaseAdapter):
         ]
     
     async def execute(self, request: AdapterRequest) -> AdapterResponse:
-        """Execute mock request."""
+        """Execute mock request, validating it first as the real adapters do."""
+        self.validate_request(request)
         # Simulate processing
         await asyncio.sleep(0.01)
         
@@ -130,41 +131,19 @@ async def test_adapter_error_handling(mock_adapter):
 
 
 @pytest.mark.asyncio
-async def test_adapter_rate_limiting():
-    """Test adapter rate limiting."""
-    # Create adapter with rate limit
-    config = AdapterConfig(
-        name="rate-limited",
-        version="1.0.0",
-        category=AdapterCategory.UTILITY,
-        rate_limit_per_minute=5
-    )
-    
-    adapter = MockAdapter(config)
+async def test_concurrent_requests_on_one_adapter_all_complete():
+    """The registry hands out one instance per adapter, so concurrent workflow steps share it.
+    handle_request refused every request that arrived while another ran ("not ready: BUSY")."""
+    adapter = MockAdapter(AdapterConfig(name="shared", version="1.0.0", category=AdapterCategory.UTILITY))
     await adapter.start()
-    
-    # Send requests rapidly
-    requests = []
-    for i in range(10):
-        request = AdapterRequest(
-            capability="mock_capability",
-            parameters={"input": f"data_{i}"}
-        )
-        requests.append(adapter.handle_request(request))
-    
-    # Execute all requests
-    start_time = asyncio.get_event_loop().time()
-    responses = await asyncio.gather(*requests)
-    end_time = asyncio.get_event_loop().time()
-    
-    # Should take some time due to rate limiting
-    duration = end_time - start_time
-    assert duration > 0.1  # Rate limiting should slow down requests
-    
-    # All requests should complete
-    assert len(responses) == 10
-    
-    await adapter.stop()
+    try:
+        responses = await asyncio.gather(*[
+            adapter.handle_request(AdapterRequest(capability="mock_capability", parameters={"input": f"d{i}"}))
+            for i in range(10)
+        ])
+    finally:
+        await adapter.stop()
+    assert [r.status for r in responses] == ["success"] * 10
 
 
 @pytest.mark.asyncio
@@ -226,24 +205,20 @@ async def test_adapter_factory():
     # Register mock adapter
     AdapterFactory.ADAPTER_MAPPINGS["mock"] = "tests.test_adapters.MockAdapter"
     
-    try:
-        # Create adapter via factory
-        adapter = AdapterFactory.create_adapter(
-            "mock",
-            {
-                "name": "factory-mock",
-                "version": "2.0.0"
-            },
-            auto_start=False
-        )
-        
-        # Verify creation
-        assert isinstance(adapter, MockAdapter)
-        assert adapter.config.name == "factory-mock"
-        assert adapter.config.version == "2.0.0"
-    except Exception as e:
-        # If factory creation fails, skip this test for now
-        pytest.skip(f"Adapter factory not fully implemented: {str(e)}")
+    adapter = AdapterFactory.create_adapter(
+        "mock",
+        {
+            "name": "factory-mock",
+            "version": "2.0.0"
+        },
+        auto_start=False
+    )
+
+    # The factory imports the class by its dotted path, a second copy of this module's class, so
+    # isinstance against this file's MockAdapter can't hold; the class name and config can.
+    assert type(adapter).__name__ == "MockAdapter"
+    assert adapter.config.name == "factory-mock"
+    assert adapter.config.version == "2.0.0"
     
     # Test config validation always returns True for now
     is_valid = AdapterFactory.validate_config(

@@ -23,7 +23,6 @@ from models.user import User
 from services.conversation_manager import ConversationManagerService
 from services.action_planner import ActionPlanner
 from services.pattern_learning_service import PatternLearningService
-from services.pattern_escalation_service import PatternEscalationService
 from services.edition_boundary_detector import EditionBoundaryDetector, EditionTier
 from services.conversation_escalation_handler import ConversationEscalationHandler
 
@@ -80,12 +79,6 @@ async def action_planner_business(db: AsyncSession) -> ActionPlanner:
 async def pattern_learning_service(db: AsyncSession) -> PatternLearningService:
     """Create pattern learning service."""
     return PatternLearningService(db)
-
-
-@pytest.fixture
-async def pattern_escalation_service(db: AsyncSession) -> PatternEscalationService:
-    """Create pattern escalation service."""
-    return PatternEscalationService(db)
 
 
 class TestCompleteConversationalFlow:
@@ -322,59 +315,6 @@ class TestPatternLearningWorkflow:
         assert pattern.pattern_signature == "automate_sales_pipeline"
         assert pattern.pattern_type == "intent_action"
         assert pattern.is_active
-
-    @pytest.mark.asyncio
-    async def test_pattern_promotion_workflow(
-        self,
-        db: AsyncSession,
-        test_user: User,
-        pattern_escalation_service: PatternEscalationService
-    ):
-        """Test pattern promotion from user → org → global."""
-
-        org_id = uuid4()
-
-        # Create a successful user pattern that meets promotion criteria
-        user_pattern = LearnedPattern(
-            id=uuid4(),
-            pattern_type="intent_to_action",
-            pattern_signature="email_campaign_automation",
-            pattern_data={
-                "intent": "automate email campaigns",
-                "action": "create_email_workflow",
-                "success_indicators": ["high_open_rate", "conversions"]
-            },
-            confidence_score=0.88,
-            occurrence_count=15,  # Meets threshold
-            success_count=14,    # Meets threshold (92% of 15)
-            scope="user",
-            user_id=test_user.id,
-            is_shareable=True,
-            contains_sensitive_data=False
-        )
-
-        db.add(user_pattern)
-        await db.commit()
-        await db.refresh(user_pattern)
-
-        # Promote to organization
-        promoted = await pattern_escalation_service.promote_pattern(
-            pattern_id=str(user_pattern.id),
-            target_scope="organization",
-            organization_id=str(org_id),
-            validated_by="admin",
-            anonymize=True
-        )
-
-        assert promoted is not None
-        assert promoted.scope == "organization"
-        assert promoted.organization_id == org_id
-        assert promoted.promoted_from_scope == "user"
-        assert promoted.anonymized is True
-
-        # Verify PII was removed
-        pattern_data_str = str(promoted.pattern_data)
-        assert "user_id" not in pattern_data_str.lower() or promoted.user_id is None
 
     @pytest.mark.asyncio
     async def test_multi_tier_retrieval_priority(

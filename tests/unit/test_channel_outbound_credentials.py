@@ -9,6 +9,8 @@ passes it, and it is used instead.
 """
 import pytest
 
+from adapters.base_adapter import BaseAdapter
+from adapters.models import AdapterCapability, AdapterResponse
 from adapters.registry import adapter_registry
 
 CHANNEL_SETTINGS = {
@@ -28,21 +30,25 @@ def adapters(monkeypatch):
     """Every channel adapter replaced by one that records how it was built and used."""
     built = []
 
-    class _Recording:
+    class _Recording(BaseAdapter):
+        """A real BaseAdapter, so the send runs its lifecycle: start, handle_request, stop."""
+
         def __init__(self, config):
-            self.config, self.calls = config, []
+            super().__init__(config)
+            self.calls = []
             built.append(self)
 
         async def initialize(self):
             self.calls.append("initialize")
 
+        def get_capabilities(self):
+            return [AdapterCapability(name=n, description=n)
+                    for n in ("send_message", "send_sms", "send_email")]
+
         async def execute(self, request):
             self.calls.append(("execute", request.capability))
-
-            class _Ok:
-                status = "success"
-                error = None
-            return _Ok()
+            return AdapterResponse(request_id=request.id, capability=request.capability,
+                                   status="success", duration_ms=0.0)
 
         async def shutdown(self):
             self.calls.append("shutdown")

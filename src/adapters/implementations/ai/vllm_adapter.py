@@ -187,7 +187,7 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
     def get_capabilities(self) -> List[AdapterCapability]:
         return [
             AdapterCapability(
-                name="chat_completion",
+                name="chat_completion", idempotent=True,
                 description="Generate chat completions via a vLLM OpenAI-compatible server",
                 category="text_generation",
                 parameters={
@@ -205,7 +205,7 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
                 cost_per_request=0.0,
             ),
             AdapterCapability(
-                name="list_models",
+                name="list_models", idempotent=True,
                 description="List models currently served by the vLLM instance",
                 category="metadata",
                 parameters={},

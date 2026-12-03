@@ -155,7 +155,7 @@ async def test_adapter_execution():
         # Mock successful init
         mock_client.get.return_value = Mock(status_code=200, json=Mock(return_value={"data": []}))
         
-        await adapter.initialize()
+        await adapter.start()  # start() initializes and marks the adapter ready
         assert adapter._initialized is True
         print("✓ Adapter initialized successfully")
         
@@ -181,8 +181,8 @@ async def test_adapter_execution():
         
         response = await adapter.execute(request)
         
-        assert response.success is True
-        assert response.data["content"] == "Hello!"
+        assert response.status == "success", response.error
+        assert response.data["choices"][0]["message"]["content"] == "Hello!"  # OpenAI-shaped passthrough
         print("✓ Chat completion executed successfully")
         
         await adapter.shutdown()

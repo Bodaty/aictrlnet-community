@@ -186,6 +186,7 @@ class TrelloAdapter(BaseAdapter):
             caps.append(
                 AdapterCapability(
                     name=name,
+                    idempotent=spec["method"] in ("GET", "HEAD"),  # reads retry; writes go once
                     description=f"Trello: {name.replace('_', ' ')}",
                     category=spec["cat"],
                     parameters={

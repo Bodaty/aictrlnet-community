@@ -419,8 +419,12 @@ def _adapter_instance():
     from adapters.models import AdapterConfig
     from adapters.registry import adapter_registry
 
+    from adapters.models import AdapterStatus
+
     cls = adapter_registry.get_adapter_class("recording_a6")
-    return cls(AdapterConfig(name="recording_a6", version="1.0.0", category=AdapterCategory.AI))
+    adapter = cls(AdapterConfig(name="recording_a6", version="1.0.0", category=AdapterCategory.AI))
+    adapter.status, adapter._initialized = AdapterStatus.READY, True  # started, as the step's adapters are
+    return adapter
 
 
 # --- previews -----------------------------------------------------------------

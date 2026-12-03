@@ -76,7 +76,7 @@ class HuggingFaceAdapter(BaseAdapter):
         """Return Hugging Face adapter capabilities."""
         return [
             AdapterCapability(
-                name="text_generation",
+                name="text_generation", idempotent=True,
                 description="Generate text using Hugging Face models",
                 category="text_generation",
                 parameters={
@@ -101,7 +101,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.001
             ),
             AdapterCapability(
-                name="text_classification",
+                name="text_classification", idempotent=True,
                 description="Classify text using Hugging Face models",
                 category="classification",
                 parameters={
@@ -115,7 +115,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.0001
             ),
             AdapterCapability(
-                name="token_classification",
+                name="token_classification", idempotent=True,
                 description="Token classification (NER, POS tagging)",
                 category="classification",
                 parameters={
@@ -129,7 +129,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.0001
             ),
             AdapterCapability(
-                name="question_answering",
+                name="question_answering", idempotent=True,
                 description="Answer questions based on context",
                 category="text_generation",
                 parameters={
@@ -146,7 +146,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.0001
             ),
             AdapterCapability(
-                name="summarization",
+                name="summarization", idempotent=True,
                 description="Summarize text",
                 category="text_generation",
                 parameters={
@@ -164,7 +164,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.001
             ),
             AdapterCapability(
-                name="translation",
+                name="translation", idempotent=True,
                 description="Translate text between languages",
                 category="text_generation",
                 parameters={
@@ -178,7 +178,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.0001
             ),
             AdapterCapability(
-                name="embeddings",
+                name="embeddings", idempotent=True,
                 description="Generate embeddings for text",
                 category="embeddings",
                 parameters={
@@ -192,7 +192,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.0001
             ),
             AdapterCapability(
-                name="image_classification",
+                name="image_classification", idempotent=True,
                 description="Classify images",
                 category="image_analysis",
                 parameters={
@@ -206,7 +206,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.001
             ),
             AdapterCapability(
-                name="image_to_text",
+                name="image_to_text", idempotent=True,
                 description="Generate text from images (captioning, OCR)",
                 category="image_analysis",
                 parameters={
@@ -220,7 +220,7 @@ class HuggingFaceAdapter(BaseAdapter):
                 cost_per_request=0.001
             ),
             AdapterCapability(
-                name="text_to_image",
+                name="text_to_image", idempotent=True,
                 description="Generate images from text",
                 category="image_generation",
                 parameters={

@@ -282,17 +282,17 @@ class LLMServiceAdapter(BaseAdapter):
         """Get adapter capabilities."""
         return [
             AdapterCapability(
-                name="model.llm.generation",
+                name="model.llm.generation", idempotent=True,
                 enabled=True,
                 description="Text generation via internal LLM service"
             ),
             AdapterCapability(
-                name="model.llm.chat",
+                name="model.llm.chat", idempotent=True,
                 enabled=True,
                 description="Chat completion via internal LLM service"
             ),
             AdapterCapability(
-                name="model.llm.embedding",
+                name="model.llm.embedding", idempotent=True,
                 enabled=True,
                 description="Text embeddings via internal LLM service"
             ),

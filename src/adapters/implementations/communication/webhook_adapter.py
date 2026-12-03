@@ -178,7 +178,7 @@ class WebhookAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="download_file",
+                name="download_file", idempotent=True,
                 description="Download a file from a URL",
                 category="file_transfer",
                 parameters={
@@ -210,7 +210,7 @@ class WebhookAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="verify_webhook_signature",
+                name="verify_webhook_signature", idempotent=True,
                 description="Verify an incoming webhook signature",
                 category="security",
                 parameters={
@@ -225,7 +225,7 @@ class WebhookAdapter(BaseAdapter):
                 cost_per_request=0.0
             ),
             AdapterCapability(
-                name="health_check",
+                name="health_check", idempotent=True,
                 description="Check if an endpoint is healthy",
                 category="monitoring",
                 parameters={

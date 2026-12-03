@@ -19,8 +19,8 @@ class ScriptedAdapter(BaseAdapter):
 
     def get_capabilities(self) -> List[AdapterCapability]:
         return [
-            AdapterCapability(name="generate", description="Scripted text generation"),
-            AdapterCapability(name="chat", description="Scripted chat"),
+            AdapterCapability(name="generate", idempotent=True, description="Scripted text generation"),
+            AdapterCapability(name="chat", idempotent=True, description="Scripted chat"),
         ]
 
     async def execute(self, request: AdapterRequest) -> AdapterResponse:

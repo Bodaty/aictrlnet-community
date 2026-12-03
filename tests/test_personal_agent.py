@@ -13,6 +13,10 @@ from schemas.personal_agent import (
 )
 
 
+# Personal workflows are workflow templates, added by id (8db0d373): the mocked session's lookup
+# answers the visibility check.
+W1, W2, NEW = (str(uuid.uuid4()) for _ in range(3))
+
 @pytest.fixture
 def mock_db_session():
     """Create a mock database session."""
@@ -173,69 +177,23 @@ class TestPersonalAgentServiceConfig:
 
 
 class TestPersonalAgentServiceAsk:
-    """Tests for the ask (NLP routing) operations."""
+    """ask() is deprecated: personal agent chat moved into the main conversation pipeline, which reads
+    the personality settings itself. It answers with where to go and does nothing else."""
 
     @pytest.mark.asyncio
-    async def test_ask_routes_to_nlp(self, personal_agent_service, mock_db_session, mock_agent_config):
-        """Test ask routes question to NLP service."""
-        mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
+    async def test_ask_answers_with_the_deprecation_and_does_nothing_else(
+            self, personal_agent_service, mock_db_session):
+        request = PersonalAgentAskRequest(message="What is the weather?", context={"location": "NYC"})
 
-        request = PersonalAgentAskRequest(
-            message="What is the weather?",
-            context={"location": "NYC"},
-        )
-
-        with patch('services.nlp.NLPService') as mock_nlp_class:
-            mock_nlp = MagicMock()
-            mock_nlp.generate_from_prompt = AsyncMock(return_value={
-                "response": "I cannot check the weather directly.",
-                "model_used": "llama3.2:1b",
-            })
-            mock_nlp_class.return_value = mock_nlp
-
+        with pytest.warns(DeprecationWarning), patch('services.nlp.NLPService') as mock_nlp_class:
             result = await personal_agent_service.ask("user-123", request)
 
         assert result.message == "What is the weather?"
-        assert result.response is not None
-        assert result.memory_id is not None
-        mock_db_session.add.assert_called()  # Memory was saved
-
-    @pytest.mark.asyncio
-    async def test_ask_stores_interaction_as_memory(self, personal_agent_service, mock_db_session, mock_agent_config):
-        """Test ask stores the interaction in memory."""
-        mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
-
-        request = PersonalAgentAskRequest(message="Hello!")
-
-        with patch('services.nlp.NLPService') as mock_nlp_class:
-            mock_nlp = MagicMock()
-            mock_nlp.generate_from_prompt = AsyncMock(return_value={
-                "response": "Hello! How can I help?",
-            })
-            mock_nlp_class.return_value = mock_nlp
-
-            result = await personal_agent_service.ask("user-123", request)
-
-        # Verify memory was added
-        add_calls = mock_db_session.add.call_args_list
-        assert len(add_calls) >= 1
-
-    @pytest.mark.asyncio
-    async def test_ask_handles_nlp_failure(self, personal_agent_service, mock_db_session, mock_agent_config):
-        """Test ask handles NLP service failure gracefully."""
-        mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
-
-        request = PersonalAgentAskRequest(message="Test question")
-
-        with patch('services.nlp.NLPService') as mock_nlp_class:
-            mock_nlp = MagicMock()
-            mock_nlp.generate_from_prompt = AsyncMock(side_effect=Exception("NLP unavailable"))
-            mock_nlp_class.return_value = mock_nlp
-
-            result = await personal_agent_service.ask("user-123", request)
-
-        assert "unavailable" in result.response.lower()
+        assert "deprecated" in result.response.lower() and "conversation" in result.response.lower()
         assert result.model_used == "none"
+        mock_nlp_class.assert_not_called()
+        mock_db_session.add.assert_not_called()  # no memory written
+        mock_db_session.execute.assert_not_called()
 
 
 class TestPersonalAgentServiceActivityFeed:
@@ -272,23 +230,23 @@ class TestPersonalAgentServiceWorkflows:
     @pytest.mark.asyncio
     async def test_add_workflow(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test adding a workflow to personal list."""
-        mock_agent_config.active_workflows = ["workflow-1"]
+        mock_agent_config.active_workflows = [W1]
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
-        result = await personal_agent_service.add_workflow("user-123", "workflow-new")
+        result = await personal_agent_service.add_workflow("user-123", NEW)
 
-        assert "workflow-new" in result.active_workflows
+        assert NEW in result.active_workflows
         mock_db_session.commit.assert_called()
 
     @pytest.mark.asyncio
     async def test_add_workflow_already_exists(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test adding workflow that already exists."""
-        mock_agent_config.active_workflows = ["workflow-1", "workflow-2"]
+        mock_agent_config.active_workflows = [W1, W2]
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
-        result = await personal_agent_service.add_workflow("user-123", "workflow-1")
+        result = await personal_agent_service.add_workflow("user-123", W1)
 
         assert "already in your personal list" in result.message.lower()
 
@@ -296,31 +254,31 @@ class TestPersonalAgentServiceWorkflows:
     async def test_add_workflow_exceeds_limit(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test adding workflow when at limit."""
         # Fill up to max
-        mock_agent_config.active_workflows = [f"workflow-{i}" for i in range(COMMUNITY_MAX_WORKFLOWS)]
+        mock_agent_config.active_workflows = [str(uuid.uuid4()) for _ in range(COMMUNITY_MAX_WORKFLOWS)]
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
         with pytest.raises(ValueError) as exc_info:
-            await personal_agent_service.add_workflow("user-123", "workflow-new")
+            await personal_agent_service.add_workflow("user-123", NEW)
 
         assert "limit" in str(exc_info.value).lower()
 
     @pytest.mark.asyncio
     async def test_remove_workflow(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test removing a workflow from personal list."""
-        mock_agent_config.active_workflows = ["workflow-1", "workflow-2"]
+        mock_agent_config.active_workflows = [W1, W2]
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
-        result = await personal_agent_service.remove_workflow("user-123", "workflow-1")
+        result = await personal_agent_service.remove_workflow("user-123", W1)
 
-        assert "workflow-1" not in result.active_workflows
+        assert W1 not in result.active_workflows
         mock_db_session.commit.assert_called()
 
     @pytest.mark.asyncio
     async def test_remove_workflow_not_found(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test removing workflow that doesn't exist."""
-        mock_agent_config.active_workflows = ["workflow-1"]
+        mock_agent_config.active_workflows = [W1]
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
@@ -348,30 +306,13 @@ class TestPersonalAgentServiceMemory:
     """Tests for memory management."""
 
     @pytest.mark.asyncio
-    async def test_memory_stored_on_ask(self, personal_agent_service, mock_db_session, mock_agent_config):
-        """Test that asking stores memory."""
-        mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
-
-        request = PersonalAgentAskRequest(message="Remember this")
-
-        with patch('services.nlp.NLPService') as mock_nlp_class:
-            mock_nlp = MagicMock()
-            mock_nlp.generate_from_prompt = AsyncMock(return_value={"response": "OK"})
-            mock_nlp_class.return_value = mock_nlp
-
-            await personal_agent_service.ask("user-123", request)
-
-        # Check that memory was added
-        assert mock_db_session.add.called
-
-    @pytest.mark.asyncio
     async def test_memory_stored_on_workflow_add(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test that adding workflow stores preference memory."""
         mock_agent_config.active_workflows = []
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
-        await personal_agent_service.add_workflow("user-123", "new-workflow")
+        await personal_agent_service.add_workflow("user-123", NEW)
 
         # Should add config and memory
         assert mock_db_session.add.call_count >= 1
@@ -379,11 +320,11 @@ class TestPersonalAgentServiceMemory:
     @pytest.mark.asyncio
     async def test_memory_stored_on_workflow_remove(self, personal_agent_service, mock_db_session, mock_agent_config):
         """Test that removing workflow stores preference memory."""
-        mock_agent_config.active_workflows = ["workflow-1"]
+        mock_agent_config.active_workflows = [W1]
         mock_db_session.execute.return_value.scalar_one_or_none.return_value = mock_agent_config
         mock_db_session.execute.return_value.scalar_one.return_value = mock_agent_config
 
-        await personal_agent_service.remove_workflow("user-123", "workflow-1")
+        await personal_agent_service.remove_workflow("user-123", W1)
 
         # Should store memory
         assert mock_db_session.add.called

@@ -299,8 +299,8 @@ class ConversationEscalationHandler:
         detector = EditionBoundaryDetector(boundary.current_edition)
         can_workaround, _ = detector.can_suggest_workaround(boundary)
 
+        # One workaround line at most, so the two upgrade lines always fit in the three offered.
         if can_workaround:
-            suggestions.append("Show me the workaround for this")
             suggestions.append("What can I do in my current edition?")
 
         # Always offer upgrade path

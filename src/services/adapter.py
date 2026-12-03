@@ -1,13 +1,13 @@
 """Adapter service for business logic."""
 
 import logging
-import uuid
 from typing import List, Optional, Tuple, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 
 from models.community import Adapter
 from schemas.adapter import AdapterCreate, AdapterUpdate
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -285,10 +285,9 @@ class AdapterService:
             from adapters.models import AdapterRequest
             from adapters.registry import adapter_registry
             adapter_instance = await adapter_registry.get_adapter(adapter_name.lower())
-        except Exception:
-            # The exception text can carry an adapter's URLs or tokens: logged here only.
-            ref = uuid.uuid4().hex[:12]
-            logger.error(f"Adapter '{adapter_name}' could not be loaded [ref {ref}]", exc_info=True)
+        except Exception as e:
+            # The exception text can carry an adapter's URLs or tokens: its type and a ref only.
+            ref = log_failure(logger, f"Loading adapter '{adapter_name}'", e)
             return {**base, "success": False, "status": "not_sent",
                     "error": f"Adapter '{adapter_name}' could not be loaded (ref {ref}); nothing was sent."}
         if not adapter_instance:
@@ -299,23 +298,26 @@ class AdapterService:
         # adapter records (its what-was-sent audit row) lands in that tenant.
         from core.tenant_context import get_tenant_id_or_none
         tenant_id = (getattr(self.db, "info", None) or {}).get("tenant_id") or get_tenant_id_or_none()
+        # raise_errors: a raised error reaches the except below as itself (handle_request would
+        # otherwise answer it with an error response, read below as a plain failure).
         request = AdapterRequest(capability=action, parameters=params, user_id=user_id,
-                                 context={"tenant_id": tenant_id} if tenant_id else {})
+                                 context={"tenant_id": tenant_id} if tenant_id else {}, raise_errors=True)
         try:
             response = await adapter_instance.handle_request(request)
-        except Exception:
-            ref = uuid.uuid4().hex[:12]
-            logger.error(f"Adapter '{adapter_name}' action '{action}' failed [ref {ref}]", exc_info=True)
+        except Exception as e:
+            ref = log_failure(logger, f"Adapter '{adapter_name}' action '{action}'", e)
             return {**base, "success": False, "status": "failed",
                     "error": (f"Action '{action}' on '{adapter_name}' failed (ref {ref}). It may have reached "
                               f"the system before failing; check there before retrying.")}
+        # "completed" only when the adapter answered success: an error response is a failure.
+        succeeded = response.status == "success"
         return {
             **base,
-            "success": response.status == "success",
+            "success": succeeded,
             "data": response.data,
             "error": response.error,
             "duration_ms": response.duration_ms,
-            "status": "completed",
+            "status": "completed" if succeeded else "failed",
         }
 
     async def test_adapter(self, adapter_name: str) -> Dict[str, Any]:

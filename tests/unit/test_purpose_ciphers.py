@@ -41,7 +41,8 @@ def test_oauth2_dev_default_still_reads_existing_rows():
 def test_oauth2_explicit_key_is_used_as_is_and_accepts_bytes():
     explicit = Fernet.generate_key()
     token = crypto.oauth2_cipher(explicit).encrypt(b"x")
-    assert Fernet(explicit).decrypt(token) == b"x"
+    # Written under the explicit key alone (AES-256-GCM since PQ-2).
+    assert crypto.SecretCipher([explicit]).decrypt(token) == b"x"
     old = Fernet(OAUTH2_DEV.encode()).encrypt(b"y")
     assert crypto.oauth2_cipher(explicit.decode()).decrypt(old) == b"y"
 
@@ -58,8 +59,12 @@ def test_mfa_dev_default_encrypts_under_a_derived_key_and_reads_old_rows():
 def test_mfa_explicit_non_fernet_key_keeps_its_sha256_reading():
     explicit = "an-operator-chosen-passphrase-0123456789"
     legacy_reader = Fernet(base64.urlsafe_b64encode(hashlib.sha256(explicit.encode()).digest()))
+    sha256_key = base64.urlsafe_b64encode(hashlib.sha256(explicit.encode()).digest())
+    # New values are written under the SHA-256 reading of the key (AES-256-GCM since
+    # PQ-2), and values written before under that reading still decrypt.
     token = crypto.mfa_cipher(explicit).encrypt(b"s")
-    assert legacy_reader.decrypt(token) == b"s"
+    assert crypto.SecretCipher([sha256_key]).decrypt(token) == b"s"
+    assert crypto.mfa_cipher(explicit).decrypt(legacy_reader.encrypt(b"old")) == b"old"
 
 
 def test_mfa_and_oauth2_derived_keys_differ():

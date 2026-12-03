@@ -25,9 +25,9 @@ class Webhook(Base):
     url = Column(String(2048), nullable=False)  # Webhook endpoint URL
     
     # Authentication
-    secret = Column(String(255))  # Secret for HMAC signature verification
+    secret = Column(Text)  # HMAC signing secret, encrypted (core.crypto.encrypt_data)
     auth_header = Column(String(255))  # Custom auth header name
-    auth_value_encrypted = Column(Text)  # Encrypted auth header value
+    auth_value_encrypted = Column(Text)  # custom_headers, encrypted (core.crypto.encrypt_data)
     
     # Event configuration
     events = Column(JSON, default=list)  # List of event types to subscribe to
@@ -52,7 +52,7 @@ class Webhook(Base):
     disabled_reason = Column(String(500))
     
     # Metadata
-    custom_headers = Column(JSON, default=dict)  # Additional headers to send
+    custom_headers = Column(JSON, default=dict)  # Clear headers written before PQ-2 only; new ones are in auth_value_encrypted
     webhook_metadata = Column('metadata', JSON, default=dict)  # User-defined metadata
     
     # Timestamps

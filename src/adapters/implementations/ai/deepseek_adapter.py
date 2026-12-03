@@ -89,7 +89,7 @@ class DeepSeekAdapter(BaseAdapter):
     def get_capabilities(self) -> List[AdapterCapability]:
         return [
             AdapterCapability(
-                name="chat_completion",
+                name="chat_completion", idempotent=True,
                 description="Generate chat completions using DeepSeek models",
                 category="text_generation",
                 parameters={

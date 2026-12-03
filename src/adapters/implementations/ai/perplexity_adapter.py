@@ -109,7 +109,7 @@ class PerplexityAdapter(BaseAdapter):
     def get_capabilities(self) -> List[AdapterCapability]:
         return [
             AdapterCapability(
-                name="answer",
+                name="answer", idempotent=True,
                 description=(
                     "Answer a query via Perplexity Sonar (live web search) and "
                     "return the answer text plus the source URLs it cited"

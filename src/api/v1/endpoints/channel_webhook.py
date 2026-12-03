@@ -267,12 +267,14 @@ async def channel_webhook(
         )
         reply_text = result.get("content") or ""
     except TurnFailed as e:
-        logger.warning(f"Channel turn failed ({channel_type}): {e}")
+        from core.error_refs import log_failure
+        log_failure(logger, f"Channel turn ({channel_type})", e, level=logging.WARNING)
         reply_text = _TURN_FAILED_REPLY
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Channel webhook error ({channel_type}): {e}", exc_info=True)
+        from core.error_refs import log_failure
+        log_failure(logger, f"Channel webhook ({channel_type})", e)  # the text may echo the message
         reply_text = _TURN_FAILED_REPLY
 
     await _send_reply_via_channel(channel_type, message, reply_text)

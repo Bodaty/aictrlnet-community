@@ -1,15 +1,16 @@
-"""The Community agent framework adapters report a failed model cascade instead of a mock answer.
+"""The Community agent framework adapters reach a model, and report a failed one instead of a mock.
 
-Each adapter runs its agent on a model cascade. When the cascade couldn't be built, which is every
-time today (see the fix-queue row "The Community framework adapters fail before any model call"),
-the adapter handed out a mock agent, and running it answered "[AutoGen Mock] Processing: ...",
-"[Mock LangChain Response] Processed: ..." and the like, in every environment. Now creating the
-agent reports the cascade's failure as an error agent, running it returns that error, and a
-cascade that fails mid-run says so.
+Each adapter runs its agent on a model cascade, since 3 Dec 2026 the platform's LLM service
+(llm_bridge.py, tested at the end of this file). When the cascade couldn't be built, which until then
+was every time, the adapter handed out a mock agent, and running it answered "[AutoGen Mock]
+Processing: ...", "[Mock LangChain Response] Processed: ..." and the like, in every environment. Now
+creating the agent reports the cascade's failure as an error agent, running it returns that error,
+and a cascade that fails mid-run says so.
 """
 import importlib
 import pathlib
 import re
+import types
 
 import pytest
 
@@ -89,3 +90,80 @@ async def test_a_cascade_that_fails_mid_run_says_so(module_name, class_name, cas
 def test_no_mock_agent_or_answer_remains(module_name):
     source = (ADAPTERS / f"{module_name}.py").read_text()
     assert not re.search(r'mock_|[Mm]ock (execution|response)|Mock\]|Mock LangChain|"mock": True', source), module_name
+
+
+# --- The cascade reaches a model, through the platform's LLM service --------------------------------
+# Their cascades failed before any model call: they built each registry adapter from a config they never
+# set, called `adapter.execute({...})` with a dict where execute() takes one AdapterRequest, and read
+# `result.success`, which AdapterResponse doesn't have. They now call llm.service.llm_service (3 Dec 2026).
+
+
+@pytest.fixture(autouse=True)
+def _no_host_redis(monkeypatch):
+    """The LangChain run tracks usage in Redis. Without this, the result depended on whether some
+    stack's Redis answered on localhost (3 Dec 2026: the first run of the day failed on it). An
+    unconnected RedisCache answers every call as "store down" and touches nothing."""
+    import core.usage_tracker as usage_tracker
+    from core.cache import RedisCache
+
+    cache = RedisCache()
+
+    async def get_cache():
+        return cache
+
+    monkeypatch.setattr(usage_tracker, "get_cache", get_cache)
+
+
+@pytest.fixture
+def recorded(monkeypatch):
+    from llm.service import llm_service
+
+    calls = []
+
+    async def generate(prompt, **kwargs):
+        calls.append({"prompt": prompt, **kwargs})
+        return types.SimpleNamespace(text="the model's answer", model_used="llama3.1:8b")
+
+    monkeypatch.setattr(llm_service, "generate", generate)
+    return calls
+
+
+@pytest.mark.parametrize("module_name, class_name, cascade, method", CASES)
+@pytest.mark.asyncio
+async def test_an_agent_run_makes_a_recorded_model_call(module_name, class_name, cascade, method, recorded):
+    _, adapter = _adapter(module_name, class_name)
+    agent = await adapter.create_agent({"name": "a"})
+    assert agent["type"] != "error", agent
+    result = await adapter.execute_agent(agent, {"input": "summarise the week", "task": "summarise the week"})
+    assert not result.get("error"), result
+    assert recorded and "summarise the week" in recorded[0]["prompt"]
+    assert recorded[0]["agent_name"], recorded[0]
+    assert "the model's answer" in str(result)
+
+
+@pytest.mark.asyncio
+async def test_chat_messages_keep_the_system_prompt_apart(recorded):
+    from adapters.implementations.ai_agents.autogen_adapter import CascadingAutoGenLLM
+
+    llm = CascadingAutoGenLLM()
+    text = await llm.create_completion(
+        [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello"}],
+        temperature=0.2, max_tokens=50, model="default")
+    assert text == "the model's answer" and llm.last_model == "llama3.1:8b"
+    call = recorded[0]
+    assert call["system_prompt"] == "be brief" and call["prompt"] == "user: hello"
+    assert call["temperature"] == 0.2 and call["max_tokens"] == 50 and call["model_override"] is None
+    assert call["agent_name"] == "AutoGen"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_model_call_raises_rather_than_answering_empty(monkeypatch):
+    from adapters.implementations.ai_agents.autogpt_adapter import CascadingAutoGPTLLM
+    from llm.service import llm_service
+
+    async def fail(prompt, **kwargs):
+        raise ConnectionError("no model reachable")
+
+    monkeypatch.setattr(llm_service, "generate", fail)
+    with pytest.raises(ConnectionError):
+        await CascadingAutoGPTLLM().generate("hello")

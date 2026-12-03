@@ -76,7 +76,7 @@ class SlackAdapter(BaseAdapter):
                 
                 logger.info(f"Slack adapter initialized for team: {self.bot_info['team']}")
             except Exception as e:
-                logger.error(f"Failed to initialize Slack adapter: {str(e)}")
+                logger.error(f"Failed to initialize Slack adapter: {type(e).__name__}")
                 raise
         else:
             logger.info("Slack adapter initialized with webhook URL")
@@ -125,7 +125,7 @@ class SlackAdapter(BaseAdapter):
                     estimated_duration_seconds=2.0
                 ),
                 AdapterCapability(
-                    name="get_channel_info",
+                    name="get_channel_info", idempotent=True,
                     description="Get information about a Slack channel",
                     category="channel_management",
                     parameters={
@@ -136,7 +136,7 @@ class SlackAdapter(BaseAdapter):
                     estimated_duration_seconds=0.3
                 ),
                 AdapterCapability(
-                    name="list_channels",
+                    name="list_channels", idempotent=True,
                     description="List Slack channels",
                     category="channel_management",
                     parameters={

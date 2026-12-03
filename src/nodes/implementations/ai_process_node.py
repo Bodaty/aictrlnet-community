@@ -45,6 +45,15 @@ _JSON_LIKE_PREFIX = re.compile(r"^\s*[\{\[]")
 _CODE_FENCE = re.compile(r"^```(?:json|JSON)?\s*\n?(.*?)\n?```\s*$", re.DOTALL)
 
 
+def _once(request):
+    """The step's adapter calls go through handle_request (metrics, the per-minute limit), attempted
+    once (the step's fallback across adapters is the retry), and a failure raises the adapter's own
+    exception, as the direct call did: the fallback and on_error's error_type read it."""
+    request.max_attempts = 1
+    request.raise_errors = True
+    return request
+
+
 def _strip_code_fence(text: str) -> str:
     m = _CODE_FENCE.match(text.strip())
     return m.group(1) if m else text
@@ -1004,7 +1013,7 @@ class AIProcessNode(BaseNode):
         if no_text_retry or self._registers(adapter, capability):
             request = AdapterRequest(capability=capability, parameters=parameters, **request_flags)
             try:
-                response = await adapter.execute(request)
+                response = await adapter.handle_request(_once(request))
                 if response.status != "error":
                     _normalize_response_text(response)
                     return response
@@ -1050,7 +1059,7 @@ class AIProcessNode(BaseNode):
             },
             **request_flags,
         )
-        response = await adapter.execute(chat_request)
+        response = await adapter.handle_request(_once(chat_request))
         if response.status != "error":
             _normalize_response_text(response)
         return response
@@ -1562,7 +1571,7 @@ Text: {text}"""
         )
         
         # Execute request
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_once(request))
         
         if response.status == "error":
             raise Exception(f"Entity extraction failed: {response.error}")
@@ -1613,7 +1622,7 @@ Text: {text}"""
         )
         
         # Execute request
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_once(request))
         
         if response.status == "error":
             raise Exception(f"Embeddings generation failed: {response.error}")
@@ -1657,7 +1666,7 @@ Text: {text}"""
         )
         
         # Execute request
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_once(request))
         
         if response.status == "error":
             raise Exception(f"Translation failed: {response.error}")
@@ -1703,7 +1712,7 @@ Answer:"""
         )
         
         # Execute request
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_once(request))
         
         if response.status == "error":
             raise Exception(f"Q&A failed: {response.error}")
@@ -1746,7 +1755,7 @@ Answer:"""
         )
         
         # Execute request
-        response = await adapter.execute(request)
+        response = await adapter.handle_request(_once(request))
         
         if response.status == "error":
             raise Exception(f"Custom AI task failed: {response.error}")
@@ -1800,7 +1809,9 @@ Answer:"""
             request = AdapterRequest(capability=capability, parameters=request_params, **request_flags)
             started = time.monotonic()
             try:
-                response = await adapter.execute(request)
+                # handle_request records only the error's type, never its text, and lets a PHI
+                # refusal through as itself; an error comes back as a response, checked below.
+                response = await adapter.handle_request(_once(request))
             except PHIEgressRefused:
                 raise
             except Exception as exc:

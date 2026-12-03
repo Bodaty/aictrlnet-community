@@ -26,6 +26,11 @@ class _Adapter:
         return AdapterResponse(request_id=request.id, capability=request.capability, status="success",
                                data=dict(self._data), duration_ms=1.0, tokens_used=self._tokens_used)
 
+    async def handle_request(self, request):
+        # As BaseAdapter.handle_request answers the callers under test (one attempt, raise_errors):
+        # execute()'s own response or exception.
+        return await self.execute(request)
+
 
 @pytest.fixture
 def node(monkeypatch):

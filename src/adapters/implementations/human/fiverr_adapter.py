@@ -76,7 +76,7 @@ class FiverrAdapter(BaseAdapter):
         """Return Fiverr adapter capabilities."""
         return [
             AdapterCapability(
-                name="search_gigs",
+                name="search_gigs", idempotent=True,
                 description="Search for gigs (services) on Fiverr",
                 category="gig_search",
                 parameters={
@@ -97,7 +97,7 @@ class FiverrAdapter(BaseAdapter):
                 cost_per_request=0.01
             ),
             AdapterCapability(
-                name="get_gig_details",
+                name="get_gig_details", idempotent=True,
                 description="Get detailed information about a gig",
                 category="gig_management",
                 parameters={
@@ -109,7 +109,7 @@ class FiverrAdapter(BaseAdapter):
                 cost_per_request=0.005
             ),
             AdapterCapability(
-                name="get_seller_profile",
+                name="get_seller_profile", idempotent=True,
                 description="Get seller profile information",
                 category="seller_management",
                 parameters={
@@ -152,7 +152,7 @@ class FiverrAdapter(BaseAdapter):
                 cost_per_request=0.005
             ),
             AdapterCapability(
-                name="get_order_status",
+                name="get_order_status", idempotent=True,
                 description="Get the status of an order",
                 category="order_tracking",
                 parameters={
@@ -207,7 +207,7 @@ class FiverrAdapter(BaseAdapter):
                 cost_per_request=0.01
             ),
             AdapterCapability(
-                name="get_categories",
+                name="get_categories", idempotent=True,
                 description="Get Fiverr service categories",
                 category="metadata",
                 parameters={
@@ -236,7 +236,7 @@ class FiverrAdapter(BaseAdapter):
                 cost_per_request=0.01
             ),
             AdapterCapability(
-                name="get_seller_analytics",
+                name="get_seller_analytics", idempotent=True,
                 description="Get seller performance analytics",
                 category="analytics",
                 parameters={
@@ -263,12 +263,8 @@ class FiverrAdapter(BaseAdapter):
         start_time = time.time()
         
         try:
-            # Apply rate limiting if configured
-            if self._rate_limiter:
-                async with self._rate_limiter:
-                    response = await self._execute_request(request)
-            else:
-                response = await self._execute_request(request)
+            # BaseAdapter waits on rate_limit_per_minute before each attempt.
+            response = await self._execute_request(request)
             
             # Update metrics
             self.metrics.total_requests += 1

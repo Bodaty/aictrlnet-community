@@ -137,7 +137,7 @@ class PlatformIntegrationNode(BaseNode):
             db.add(db_execution)
             await db.commit()
         except Exception as rec_err:
-            logger.warning("Could not persist platform execution record: %s", rec_err)
+            logger.warning("Could not persist platform execution record: %s", type(rec_err).__name__)
 
         execution_request = ExecutionRequest(
             workflow_id=pc.workflow_id,
@@ -150,7 +150,8 @@ class PlatformIntegrationNode(BaseNode):
         try:
             response = await adapter.execute_workflow(credential_data, execution_request)
         except Exception as exec_err:
-            logger.error("Platform execution failed: %s", exec_err, exc_info=True)
+            from core.error_refs import log_failure
+            log_failure(logger, "Platform execution", exec_err)  # type and ref, never the text
             try:
                 db_execution.status = "failed"
                 db_execution.error_data = {"error": str(exec_err)}
@@ -176,7 +177,7 @@ class PlatformIntegrationNode(BaseNode):
             )
             await db.commit()
         except Exception as save_err:
-            logger.warning("Could not persist platform execution result: %s", save_err)
+            logger.warning("Could not persist platform execution result: %s", type(save_err).__name__)
 
         if response.status == ExecutionStatus.COMPLETED:
             output_data = self._apply_mapping(response.output_data or {}, pc.output_mapping)

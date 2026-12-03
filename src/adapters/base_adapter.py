@@ -6,7 +6,9 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 import time
-from contextlib import asynccontextmanager
+import functools
+import inspect
+from contextvars import ContextVar
 
 from .models import (
     AdapterConfig, AdapterCapability, AdapterRequest, 
@@ -17,7 +19,60 @@ from control_plane.services import control_plane_service
 from control_plane.models import ComponentType, ComponentHeartbeat
 
 
+
 logger = logging.getLogger(__name__)
+
+# The adapters whose execute() is already inside its rate-limit window in this task, so a subclass's
+# super().execute() is not counted a second time.
+_INSIDE_LIMIT: ContextVar[frozenset] = ContextVar("adapter_inside_rate_limit", default=frozenset())
+
+
+def _rate_limited(execute):
+    """Wrap an adapter's execute() so every call waits on rate_limit_per_minute.
+
+    Every call, however it arrives: handle_request's attempts (retries included), and the callers that
+    run execute() directly (the AI step, notifications, the event bus, ...), which handle_request alone
+    would not cover.
+    """
+    @functools.wraps(execute)
+    async def limited_execute(self, *args, **kwargs):
+        limiter = getattr(self, "_rate_limiter", None)
+        inside = _INSIDE_LIMIT.get()
+        if limiter is None or id(self) in inside:
+            return await execute(self, *args, **kwargs)
+        await limiter.acquire()
+        token = _INSIDE_LIMIT.set(inside | {id(self)})
+        try:
+            return await execute(self, *args, **kwargs)
+        finally:
+            _INSIDE_LIMIT.reset(token)
+
+    limited_execute._rate_limited = True
+    return limited_execute
+
+
+class _RetriesExhausted(RuntimeError):
+    """Every attempt failed. The message carries the last error for the caller's response; `kind`
+    names its type, which is all the adapter itself logs and records."""
+
+    def __init__(self, message: str, kind: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+def _must_propagate(error: BaseException) -> bool:
+    """Errors that reach the caller as themselves: never retried, never an error response.
+
+    A PHI refusal is an answer, not an outage, so a fallback must not try the next provider (R-04);
+    an organisation's own key failing must not be retried or followed by a second call on it (G109).
+    """
+    from core.phi_egress import PHIEgressRefused
+
+    try:
+        from llm.org_keys import OrgKeyCallFailed
+    except Exception:  # pragma: no cover - the llm package is part of every edition
+        return isinstance(error, PHIEgressRefused)
+    return isinstance(error, (PHIEgressRefused, OrgKeyCallFailed))
 
 
 class BaseAdapter(ABC):
@@ -39,6 +94,12 @@ class BaseAdapter(ABC):
     # leave these defaults; their egress is guarded at the call sites.
     PHI_PROVIDERS: frozenset = frozenset()
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        execute = cls.__dict__.get("execute")
+        if inspect.iscoroutinefunction(execute) and not getattr(execute, "_rate_limited", False):
+            cls.execute = _rate_limited(execute)
+
     def __init__(self, config: AdapterConfig):
         self.config = config
         self.id = f"{config.name}-{config.version}"
@@ -48,9 +109,24 @@ class BaseAdapter(ABC):
         self._initialized = False
         self._component_id = None
         
-        # Set up rate limiting if configured
+        # Set up rate limiting if configured: at most rate_limit_per_minute requests in any rolling
+        # minute (core.request_ceiling). It was an asyncio.Semaphore, which capped concurrency and let
+        # any number of requests a minute through.
+        # The window is shared by every instance of this adapter on the same credentials, because
+        # callers build an instance per call (a Gmail poll, an agent run) and the vendor counts per
+        # account, not per object.
         if config.rate_limit_per_minute:
-            self._rate_limiter = asyncio.Semaphore(config.rate_limit_per_minute)
+            from core.request_ceiling import ceiling_for
+
+            self._rate_limiter = ceiling_for(self._rate_limit_key(), config.rate_limit_per_minute)
+
+    def _rate_limit_key(self) -> str:
+        """This adapter and its credentials, as a key that holds no secret."""
+        import hashlib
+        import json
+
+        secret = json.dumps([self.config.api_key, self.config.credentials], sort_keys=True, default=str)
+        return f"adapter:{self.config.name}:{hashlib.sha256(secret.encode()).hexdigest()[:16]}"
     
     def _phi_provider(self) -> Optional[str]:
         """Provider this instance sends prompts to, or None for non-providers."""
@@ -127,11 +203,16 @@ class BaseAdapter(ABC):
         """Async context manager exit."""
         await self.stop()
     
-    async def start(self) -> None:
-        """Start the adapter and register with control plane."""
+    async def start(self, initialize: bool = True) -> None:
+        """Start the adapter and register with control plane.
+
+        ``initialize=False`` skips initialize() for a caller whose request opens its own connection
+        (an SMTP send logs in itself; initialize() would only log in once more to test it).
+        """
         try:
             # Initialize adapter
-            await self.initialize()
+            if initialize:
+                await self.initialize()
             
             # Register with control plane
             capabilities = self.get_capabilities()
@@ -198,9 +279,13 @@ class BaseAdapter(ABC):
             
             # Update control plane
             if self._component_id:
+                # The enum, not the string "inactive": the registry reads status.value, so every
+                # stop() failed here before publishing adapter.stopped.
+                from control_plane.models import ComponentStatus
+
                 await control_plane_service.update_component_status(
                     self._component_id,
-                    "inactive",
+                    ComponentStatus.INACTIVE,
                     "Adapter stopped"
                 )
             
@@ -225,18 +310,17 @@ class BaseAdapter(ABC):
         if not self._initialized:
             raise RuntimeError(f"Adapter {self.config.name} not initialized")
         
-        if self.status != AdapterStatus.READY:
+        # BUSY only means another request is in flight on this instance. The registry hands out one
+        # instance per adapter, so concurrent workflow steps share it; the rate limiter, not the
+        # status, decides how many run at once.
+        if self.status not in (AdapterStatus.READY, AdapterStatus.BUSY):
             raise RuntimeError(f"Adapter {self.config.name} not ready: {self.status}")
         
         start_time = time.time()
         
         try:
             # Rate limiting
-            if self._rate_limiter:
-                async with self._rate_limiter:
-                    response = await self._execute_with_retry(request)
-            else:
-                response = await self._execute_with_retry(request)
+            response = await self._execute_with_retry(request)
             
             # Update metrics
             duration_ms = (time.time() - start_time) * 1000
@@ -254,18 +338,28 @@ class BaseAdapter(ABC):
                 )
             
             return response
-            
+
         except Exception as e:
-            # Update metrics
+            # Update metrics. Only the error's type is logged or recorded here: an adapter's error
+            # text may echo the request (a prompt, a document, a key), and the caller decides what
+            # of the message it logs; the response below still carries it.
             duration_ms = (time.time() - start_time) * 1000
-            self._update_metrics(success=False, duration_ms=duration_ms, error=str(e))
+            kind = getattr(e, "kind", type(e).__name__)
+            self._update_metrics(success=False, duration_ms=duration_ms, error=kind)
+            if _must_propagate(e):
+                raise
+            if request.raise_errors:
+                original = e.__cause__ if isinstance(e, _RetriesExhausted) and e.__cause__ else e
+                if original is e:
+                    raise
+                raise original from None
             
             # Record failure with control plane
             if self._component_id:
                 await control_plane_service.record_component_result(
                     self._component_id,
                     success=False,
-                    error_message=str(e)
+                    error_message=kind
                 )
             
             # Create error response
@@ -277,11 +371,25 @@ class BaseAdapter(ABC):
                 duration_ms=duration_ms
             )
     
+    def _attempts_for(self, request: AdapterRequest) -> int:
+        """How many times to try: config.max_retries for an idempotent capability, once otherwise
+        (a timed-out send may have gone out), never more than the caller's max_attempts."""
+        try:
+            capability = next((c for c in self.get_capabilities() if c.name == request.capability), None)
+        except Exception as e:  # an adapter whose capability list can't be built: don't retry
+            logger.debug(f"{self.config.name}: capabilities unavailable for the retry decision: {e}")
+            capability = None
+        attempts = max(1, self.config.max_retries) if capability is not None and capability.idempotent else 1
+        if request.max_attempts is not None:
+            attempts = max(1, min(attempts, request.max_attempts))
+        return attempts
+
     async def _execute_with_retry(self, request: AdapterRequest) -> AdapterResponse:
         """Execute request with retry logic."""
-        last_error = None
-        
-        for attempt in range(self.config.max_retries):
+        last_error, last_kind, last_exc = None, None, None
+        attempts = self._attempts_for(request)
+
+        for attempt in range(attempts):
             try:
                 # Set busy status
                 self.status = AdapterStatus.BUSY
@@ -297,21 +405,24 @@ class BaseAdapter(ABC):
                 
                 return response
                 
-            except asyncio.TimeoutError:
-                last_error = "Request timed out"
+            except asyncio.TimeoutError as e:
+                last_error, last_kind, last_exc = "Request timed out", "TimeoutError", e
                 logger.warning(f"Attempt {attempt + 1} timed out for {self.config.name}")
             except Exception as e:
-                last_error = str(e)
-                logger.warning(f"Attempt {attempt + 1} failed for {self.config.name}: {str(e)}")
+                if _must_propagate(e):
+                    self.status = AdapterStatus.READY
+                    raise
+                last_error, last_kind, last_exc = str(e), type(e).__name__, e
+                logger.warning(f"Attempt {attempt + 1} failed for {self.config.name}: {last_kind}")
             
             # Reset status
             self.status = AdapterStatus.READY
             
             # Wait before retry
-            if attempt < self.config.max_retries - 1:
+            if attempt < attempts - 1:
                 await asyncio.sleep(self.config.retry_delay_seconds * (attempt + 1))
         
-        raise RuntimeError(f"All retry attempts failed: {last_error}")
+        raise _RetriesExhausted(f"All retry attempts failed: {last_error}", last_kind) from last_exc
     
     def _update_metrics(
         self,
@@ -422,12 +533,3 @@ class BaseAdapter(ABC):
         for param in capability.required_parameters:
             if param not in request.parameters:
                 raise ValueError(f"Missing required parameter: {param}")
-    
-    @asynccontextmanager
-    async def rate_limit(self):
-        """Context manager for rate limiting."""
-        if self._rate_limiter:
-            async with self._rate_limiter:
-                yield
-        else:
-            yield
