@@ -3630,6 +3630,9 @@ class ToolDispatcher:
                 recovery_strategy=ToolRecoveryStrategy.CLARIFY,
             )
 
+        # The adapter and action this call ran, on every outcome: the conversation's tool
+        # history records them (fix-queue, platform gap G118).
+        ran = {"adapter_name": adapter_name, "action": action}
         try:
             if adapter_service:
                 result = await adapter_service.execute_action(
@@ -3643,7 +3646,7 @@ class ToolDispatcher:
                     return ToolResult(
                         success=False,
                         error=result.get("error", "Unknown error"),
-                        data=result,
+                        data={**result, **ran},
                         recovery_strategy=ToolRecoveryStrategy.CLARIFY,
                     )
                 return ToolResult(
@@ -3660,6 +3663,7 @@ class ToolDispatcher:
                 return ToolResult(
                     success=False,
                     error=f"Adapter service not available. Cannot execute '{action}' on '{adapter_name}'.",
+                    data=dict(ran),
                     recovery_strategy=ToolRecoveryStrategy.RETRY,
                     retry_after=5
                 )
@@ -3667,6 +3671,7 @@ class ToolDispatcher:
             return ToolResult(
                 success=False,
                 error=str(e),
+                data=dict(ran),
                 recovery_strategy=ToolRecoveryStrategy.CLARIFY
             )
 

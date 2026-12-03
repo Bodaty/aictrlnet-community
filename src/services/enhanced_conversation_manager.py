@@ -3444,11 +3444,17 @@ Response (just the sentence, no quotes):"""
                 session.context['v5_tool_history'] = []
 
             for result in tool_results:
-                session.context['v5_tool_history'].append({
-                    'tool': result.data.get('tool_name') if result.data else None,
+                data = result.data if isinstance(result.data, dict) else {}
+                entry = {
+                    'tool': data.get('tool_name'),
                     'success': result.success,
                     'timestamp': str(datetime.utcnow())
-                })
+                }
+                # An integration run names its adapter and action (platform gap G118).
+                if data.get('tool_name') == 'execute_integration':
+                    entry['adapter_name'] = data.get('adapter_name')
+                    entry['action'] = data.get('action')
+                session.context['v5_tool_history'].append(entry)
 
             # Store workflow/agent details if created
             for result in tool_results:
