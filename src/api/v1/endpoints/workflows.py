@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 
 from core.database import get_db
 from core.security import get_current_active_user
-from core.enforcement import LicenseEnforcer, LimitType
+from core.enforcement_dependency import enforce_limit
+from core.enforcement_simple import LimitType
 from core.usage_tracker import get_usage_tracker
 from core.tenant_context import get_current_tenant_id, writer_tenant
 from core.authz import assert_tenant_access, is_superuser, resolve_caller_tenant
@@ -411,12 +412,7 @@ async def create_workflow(
     t0 = time.monotonic()
     # Check workflow limit
     tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
-    enforcer = LicenseEnforcer(db)
-    await enforcer.check_limit(
-        tenant_id=tenant_id,
-        limit_type=LimitType.WORKFLOWS,
-        increment=1
-    )
+    await enforce_limit(db, tenant_id, LimitType.WORKFLOWS)
     logger.info(f"[TIMING] create_workflow license_check={time.monotonic() - t0:.3f}s")
 
     workflow_service = WorkflowService(db)
@@ -532,12 +528,7 @@ async def create_workflow_from_template(
     """Create a workflow from a template."""
     # Check workflow limit
     tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
-    enforcer = LicenseEnforcer(db)
-    await enforcer.check_limit(
-        tenant_id=tenant_id,
-        limit_type=LimitType.WORKFLOWS,
-        increment=1
-    )
+    await enforce_limit(db, tenant_id, LimitType.WORKFLOWS)
     
     workflow_service = WorkflowService(db)
     template_service = create_workflow_template_service()
@@ -648,6 +639,8 @@ async def duplicate_workflow(
         check_workflow_name(copy_name, is_superuser(current_user))
     except ReservedWorkflowName as e:
         raise HTTPException(status_code=422, detail=str(e))
+    from core.enforcement_dependency import enforce_workflow_creation
+    await enforce_workflow_creation(db, tenant_id)
     copy = WorkflowDefinition(
         name=copy_name,
         description=source.description,
@@ -981,12 +974,7 @@ async def execute_workflow(
     """Execute a workflow."""
     # Check execution limit
     tenant_id = get_safe_attr(current_user, "tenant_id", None) or writer_tenant(db)
-    enforcer = LicenseEnforcer(db)
-    await enforcer.check_limit(
-        tenant_id=tenant_id,
-        limit_type=LimitType.EXECUTIONS,
-        increment=1
-    )
+    await enforce_limit(db, tenant_id, LimitType.EXECUTIONS)
 
     # Check workflow exists
     result = await db.execute(
@@ -1794,6 +1782,8 @@ async def create_manual_workflow(
 
         # Create the workflow in database (an administrator's protected
         # identity is stamped with the grant; anyone else's was refused above)
+        from core.enforcement_dependency import enforce_workflow_creation
+        await enforce_workflow_creation(db, get_safe_attr(current_user, 'tenant_id', None) or writer_tenant(db))
         workflow = WorkflowDefinition(
             name=workflow_name,
             description=workflow_description,
@@ -1872,7 +1862,9 @@ async def create_manual_workflow(
         )
         
         return WorkflowResponse.model_validate(workflow)
-        
+
+    except HTTPException:
+        raise  # a refusal (402 at the plan's workflow limit, 403, 422) keeps its status
     except Exception as e:
         logger.error(f"Error creating manual workflow: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))

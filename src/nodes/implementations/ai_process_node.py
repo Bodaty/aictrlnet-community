@@ -529,7 +529,7 @@ class AIProcessNode(BaseNode):
             # Canonical provider->adapter routing lives in tier_resolver
             from llm.tier_resolver import PROVIDER_TO_ADAPTER, normalize_provider
 
-            available = list(adapter_registry._adapter_classes.keys())
+            available = list(adapter_registry.get_available_adapter_classes().keys())
             preferred = normalize_provider(settings.preferred_provider)
             candidates = PROVIDER_TO_ADAPTER.get(
                 preferred,
@@ -915,7 +915,7 @@ class AIProcessNode(BaseNode):
         """
         from llm.tier_resolver import PROVIDER_TO_ADAPTER, get_environment_default_provider
 
-        available = list(adapter_registry._adapter_classes.keys())
+        available = list(adapter_registry.get_available_adapter_classes().keys())
         if not available:
             raise ValueError("No AI adapters available")
 

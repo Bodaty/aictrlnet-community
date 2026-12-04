@@ -20,6 +20,7 @@ class AdapterRegistry:
     def __init__(self):
         # Registered adapter classes
         self._adapter_classes: Dict[str, Type[BaseAdapter]] = {}
+        self._classes_ensured = False
         
         # Active adapter instances
         self._adapters: Dict[str, BaseAdapter] = {}
@@ -47,8 +48,30 @@ class AdapterRegistry:
         self._adapter_classes[name] = adapter_class
         logger.info(f"Registered adapter class: {name}")
     
+    def ensure_adapter_classes(self) -> None:
+        """Load the edition's adapter classes once, if nothing has registered any.
+
+        The app registers them at startup. A process that never runs the app's startup (a script
+        driving the scheduler or node executor through `docker exec`, a worker started on its own)
+        reached an empty registry, so an AI step failed partway through its run with "No AI adapters
+        available" (Beast, run 01e6d41b, 4 Dec 2026). Every read goes through here, so those
+        processes get the same classes as the app. A registry that already holds classes (the app
+        registered them, or a test registered its own) is left as it is.
+        """
+        if self._classes_ensured:
+            return
+        self._classes_ensured = True
+        if self._adapter_classes:
+            return
+        try:
+            from business_adapters.business_factory import register_adapter_classes
+        except ImportError:  # Community: no Business adapters on the path
+            from adapters.registration import register_community_adapter_classes as register_adapter_classes
+        register_adapter_classes()
+
     def get_adapter_class(self, name: str) -> Optional[Type[BaseAdapter]]:
         """Get a registered adapter class by name."""
+        self.ensure_adapter_classes()
         return self._adapter_classes.get(name)
     
     async def create_adapter(
@@ -59,6 +82,7 @@ class AdapterRegistry:
         """Create and start an adapter instance."""
         async with self._lock:
             # Check if adapter class exists
+            self.ensure_adapter_classes()
             if name not in self._adapter_classes:
                 raise ValueError(f"Unknown adapter class: {name}")
             
@@ -275,6 +299,7 @@ class AdapterRegistry:
     
     def get_available_adapter_classes(self) -> Dict[str, Type[BaseAdapter]]:
         """Get all registered adapter classes."""
+        self.ensure_adapter_classes()
         return self._adapter_classes.copy()
     
     async def shutdown(self):
@@ -296,6 +321,7 @@ class AdapterRegistry:
     @property
     def adapter_classes(self) -> Dict[str, Type[BaseAdapter]]:
         """Get registered adapter classes."""
+        self.ensure_adapter_classes()
         return self._adapter_classes.copy()
 
 

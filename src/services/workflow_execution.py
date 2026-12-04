@@ -212,7 +212,13 @@ class WorkflowExecutionService:
         
         if not workflow.active:
             raise ValueError(f"Workflow {workflow_id} is not active")
-        
+
+        # Every run counts against the workflow's tenant's plan, however it
+        # starts (REST, schedule, trigger, chat tool).
+        from core.enforcement_dependency import enforce_limit
+        from core.enforcement_simple import LimitType
+        await enforce_limit(self.db, workflow.tenant_id or tenant_id, LimitType.EXECUTIONS)
+
         from services.definition_versions import current_version_id, get_version
         from services.execution_hooks import run_pre_execution_hooks
 

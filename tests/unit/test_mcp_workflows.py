@@ -90,8 +90,9 @@ def rest_path(monkeypatch):
 
     calls = {"create": [], "license": []}
 
-    async def check_limit(self, **kwargs):
-        calls["license"].append(kwargs)
+    async def enforce_limit(db, tenant_id, limit_type, increment=1):
+        calls["license"].append({"tenant_id": tenant_id, "limit_type": limit_type, "increment": increment})
+        return {"allowed": True}
 
     async def create_execution(self, **kwargs):
         calls["create"].append(kwargs)
@@ -108,7 +109,7 @@ def rest_path(monkeypatch):
     async def tracker(db):
         return _Tracker()
 
-    monkeypatch.setattr(rest.LicenseEnforcer, "check_limit", check_limit)
+    monkeypatch.setattr(rest, "enforce_limit", enforce_limit)
     monkeypatch.setattr(rest.WorkflowExecutionService, "create_execution", create_execution)
     monkeypatch.setattr(rest.WorkflowExecutionService, "start_execution", start_execution)
     monkeypatch.setattr(rest, "get_usage_tracker", tracker)

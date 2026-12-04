@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 
 from ..base_node import BaseNode
 from ..models import NodeConfig, NodeExecutionResult, NodeStatus
+from .report_layout import is_report, render_report_html, render_report_pdf
 from core.staged_files import staged_path
 from events.event_bus import event_bus
 from core.error_refs import log_failure
@@ -107,7 +108,10 @@ class DocGenerationNode(BaseNode):
             raise
 
     def _generate_pdf(self, title: str, data: Any, template: Any = None) -> tuple:
-        """Generate PDF using reportlab."""
+        """Generate PDF using reportlab. A dict with ``layout: "report"`` gets the branded report layout
+        (``report_layout``); anything else renders as before."""
+        if is_report(data):
+            return render_report_pdf(title, data), "application/pdf"
         try:
             from reportlab.lib.pagesizes import A4
             from reportlab.lib.styles import getSampleStyleSheet
@@ -253,6 +257,8 @@ class DocGenerationNode(BaseNode):
 
     def _generate_html(self, title: str, data: Any, template: Any = None) -> tuple:
         """Generate HTML document."""
+        if is_report(data):
+            return render_report_html(title, data).encode("utf-8"), "text/html"
         return render_html_document(title, data, template), "text/html"
 
     def _data_to_html(self, data: Any) -> str:

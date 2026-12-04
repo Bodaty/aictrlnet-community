@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from api.v1.endpoints import license as license_endpoint
 from models.subscription import SubscriptionStatus
 from services import stripe_service as stripe_module
-from services.stripe_service import StripeService
+from services.stripe_service import SELF_SERVE_PLANS, StripeService
 
 
 def _settings(**extra):
@@ -67,6 +67,19 @@ async def test_checkout_refuses_enterprise_card_purchase():
     svc = _service(MagicMock(execute=AsyncMock(return_value=_result(None))))
     with pytest.raises(ValueError, match="contact-sales"):
         await svc.create_plan_checkout("user-1", "enterprise", "monthly")
+    svc.create_checkout_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_checkout_refuses_the_internal_plan():
+    """The internal plan (our own hosted accounts, unlimited) is granted only by
+    grant_internal_plan.py: never bought, trialled or switched to (Phase C)."""
+    assert "internal" not in SELF_SERVE_PLANS
+    svc = _service(MagicMock(execute=AsyncMock(return_value=_result(None))))
+    with pytest.raises(ValueError):
+        await svc.create_plan_checkout("user-1", "internal", "monthly")
+    with pytest.raises(ValueError):
+        await svc.change_plan("user-1", "internal", "monthly")
     svc.create_checkout_session.assert_not_awaited()
 
 

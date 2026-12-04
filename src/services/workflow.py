@@ -176,6 +176,8 @@ class WorkflowService:
                 definition_dict["phi"] = True
             definition_dict = grant_identity(definition_dict, actor_id)
         
+        from core.enforcement_dependency import enforce_workflow_creation
+        await enforce_workflow_creation(self.db, tenant_id or writer_tenant(self.db))
         workflow = WorkflowDefinition(
             name=workflow_data.name,
             description=workflow_data.description,
@@ -222,6 +224,8 @@ class WorkflowService:
             workflow_config = self._apply_parameters(workflow_config, parameters)
 
         # Create workflow
+        from core.enforcement_dependency import enforce_workflow_creation
+        await enforce_workflow_creation(self.db, tenant_id or writer_tenant(self.db))
         workflow = WorkflowDefinition(
             name=name,
             description=description or template_dict.get("description", ""),

@@ -1,6 +1,7 @@
 """Simplified license enforcement for Community Edition."""
 
 import logging
+from dataclasses import dataclass
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -8,7 +9,7 @@ from enum import Enum
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_
 
-from core.config import get_settings
+from core.config import get_deployment_type, get_settings, plan_limits_enforced
 from core.cache import get_cache
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,106 @@ def plan_tier(plan_name: Optional[str], plan_edition: Optional[str]) -> Edition:
         return Edition(plan_name)
     except ValueError:
         return _EDITION_TIERS.get((plan_edition or "").lower(), Edition.COMMUNITY)
+
+
+# Hosted limits come from the tenant's plan row (plan D3): the key in
+# ``subscription_plans.features`` for each limit the hosted service enforces.
+PLAN_LIMIT_KEYS = {
+    LimitType.WORKFLOWS: "max_workflows",
+    LimitType.EXECUTIONS: "max_executions_per_month",
+    LimitType.USERS: "max_users",
+    LimitType.AGENTS: "max_agents",
+    LimitType.ADAPTERS: "max_adapters",
+}
+
+# Plan D7 (Bobby, 4 Dec): a hosted tenant with no current subscription gets this
+# plan's limits; never unlimited.
+NO_PLAN_FALLBACK = "community_cloud"
+
+# A limit of -1 is unlimited (the plan rows' convention).
+UNLIMITED = -1
+
+
+def plan_limits_on() -> bool:
+    """Limits come from the tenant's plan: the hosted service, with
+    PLAN_LIMITS_ENFORCED switched on. Otherwise every limit takes the path it
+    took before Phase C."""
+    return get_deployment_type() == "cloud" and plan_limits_enforced()
+
+
+@dataclass(frozen=True)
+class ResolvedLimit:
+    """A tenant's limit and where it came from.
+
+    source: "grandfathered" (hosted default-tenant), "override"
+    (tenant_limit_overrides), "plan" (the tenant's current plan rows),
+    "no_plan" (D7's fallback row), or "edition" (self-hosted).
+    """
+
+    limit: int
+    source: str
+    plan_name: Optional[str] = None
+
+
+async def resolve_limit(db: AsyncSession, tenant_id: Optional[str], limit_type: LimitType) -> Optional[ResolvedLimit]:
+    """The hosted limit for ``tenant_id``, or None on self-hosted (the edition path applies).
+
+    On hosted, in order:
+    1. ``default-tenant`` is grandfathered: unlimited (plan D2).
+    2. A current ``tenant_limit_overrides`` row wins.
+    3. The tenant's current plans (active, trialing, or past due within the
+       grace period): the most generous value of the limit's key among them.
+       A plan row missing the key is a configuration error: it is logged and
+       the plan's tier from ``EDITION_LIMITS`` applies, never unlimited.
+    4. No current plan: the ``community_cloud`` row (D7).
+    """
+    if not plan_limits_on():
+        return None
+    from core.tenant_context import DEFAULT_TENANT_ID
+
+    if tenant_id in (None, DEFAULT_TENANT_ID):
+        return ResolvedLimit(UNLIMITED, "grandfathered")
+
+    from models.enforcement import TenantLimitOverride
+
+    now = datetime.utcnow()
+    override = (await db.execute(
+        select(TenantLimitOverride.limit_value).where(
+            TenantLimitOverride.tenant_id == tenant_id,
+            TenantLimitOverride.limit_type == limit_type.value,
+            (TenantLimitOverride.expires_at.is_(None)) | (TenantLimitOverride.expires_at > now),
+        )
+    )).scalar_one_or_none()
+    if override is not None:
+        return ResolvedLimit(override, "override")
+
+    key = PLAN_LIMIT_KEYS.get(limit_type)
+    if key is None:
+        return ResolvedLimit(UNLIMITED, "plan")  # not a hosted limit (G87)
+
+    from mcp_server.plan_gate import active_tenant_plans
+    from models.subscription import SubscriptionPlan
+
+    current = await active_tenant_plans(db, tenant_id)
+    names = [name for name, _ in current] or [NO_PLAN_FALLBACK]
+    rows = {name: (edition, features or {}) for name, edition, features in (await db.execute(
+        select(SubscriptionPlan.name, SubscriptionPlan.edition, SubscriptionPlan.features)
+        .where(SubscriptionPlan.name.in_(names))
+    )).all()}
+
+    best: Optional[ResolvedLimit] = None
+    source = "plan" if current else "no_plan"
+    for name in names:
+        edition, features = rows.get(name, (None, {}))
+        value = features.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            logger.error("Plan %r has no %s; its tier's limit applies", name, key)
+            tier = plan_tier(name, edition) if name in rows else Edition.COMMUNITY
+            value = LicenseEnforcer.EDITION_LIMITS[tier].get(limit_type, 0)
+        candidate = ResolvedLimit(value, source, name)
+        if best is None or best.limit != UNLIMITED and (value == UNLIMITED or value > best.limit):
+            best = candidate
+    return best
 
 
 class LimitExceededException(Exception):
@@ -443,9 +544,18 @@ class LicenseEnforcer:
         # Get tenant info and limits
         tenant_info = await self._get_tenant_info(tenant_id)
         edition = Edition(tenant_info["edition"])
-        if limit_type == LimitType.USERS:
-            edition = await self._user_cap_tier(tenant_id) or edition
-        limit = self.EDITION_LIMITS[edition].get(limit_type, 999999)
+        resolved = await resolve_limit(self.db, tenant_id, limit_type)
+        if resolved is not None:
+            if resolved.limit == UNLIMITED:
+                return {"allowed": True, "current": 0, "limit": UNLIMITED, "percentage": 0.0,
+                        "warning": None, "source": resolved.source, "plan": resolved.plan_name}
+            limit = resolved.limit
+            label = resolved.plan_name or edition.value
+        else:
+            if limit_type == LimitType.USERS:
+                edition = await self._user_cap_tier(tenant_id) or edition
+            limit = self.EDITION_LIMITS[edition].get(limit_type, 999999)
+            label = edition.value
         
         # Get current usage (mock data for community edition)
         current = await self._get_current_usage(tenant_id, limit_type)
@@ -471,7 +581,7 @@ class LicenseEnforcer:
         
         # In STRICT mode, raise exception if limit exceeded
         if self.mode == EnforcementMode.STRICT and would_exceed:
-            raise LimitExceededException(limit_type, current, limit, edition=edition.value)
+            raise LimitExceededException(limit_type, current, limit, edition=label)
         
         return result
     
@@ -550,6 +660,16 @@ class LicenseEnforcer:
                     query = query.where(WorkflowDefinition.tenant_id == tenant_id)
                 return await self.db.scalar(query) or 0
 
+            elif limit_type == LimitType.ADAPTERS and plan_limits_on():
+                # The tenant's saved adapter configurations; rows written
+                # before configs carried a tenant follow their user's tenant.
+                from models.adapter_config import UserAdapterConfig
+                from models.user import User
+                query = (select(func.count(UserAdapterConfig.id))
+                         .select_from(UserAdapterConfig)
+                         .outerjoin(User, User.id == UserAdapterConfig.user_id)
+                         .where(func.coalesce(UserAdapterConfig.tenant_id, User.tenant_id) == tenant_id))
+                return await self.db.scalar(query) or 0
             elif limit_type == LimitType.ADAPTERS:
                 from models.community_complete import Adapter
                 # Adapter model has no tenant_id — count is global
@@ -566,7 +686,10 @@ class LicenseEnforcer:
             elif limit_type == LimitType.EXECUTIONS:
                 from models.workflow_execution import WorkflowExecution
                 # Count executions in current month
-                month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                # created_at is a naive UTC column: compare it with a naive UTC
+                # month start. An aware one made the query fail, and the
+                # failure below counted as 0 runs, so no run was ever refused.
+                month_start = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
                 query = select(func.count(WorkflowExecution.id)).where(
                     WorkflowExecution.created_at >= month_start
                 )
@@ -601,6 +724,13 @@ class LicenseEnforcer:
                 )
                 return await self.db.scalar(query) or 0
 
+            elif limit_type == LimitType.AGENTS and plan_limits_on():
+                # The tenant's agents that have an owner (D6, D8): the
+                # tenant's system agents use no seat.
+                from models.iam import IAMAgent
+                query = select(func.count(IAMAgent.id)).where(
+                    IAMAgent.tenant_id == tenant_id, IAMAgent.owner_user_id.isnot(None))
+                return await self.db.scalar(query) or 0
             elif limit_type == LimitType.AGENTS:
                 # Try to count agent pods if available (Business edition)
                 try:
@@ -617,7 +747,8 @@ class LicenseEnforcer:
             return 0
 
         except Exception as e:
-            logger.warning(f"Error getting usage for {limit_type.value}: {e}, returning 0")
+            # Counting 0 lets the request through: say so loudly.
+            logger.error(f"Error getting usage for {limit_type.value}: {e}, returning 0")
             return 0
     
     def _get_upgrade_path(self, current_edition: str) -> Dict[str, Any]:

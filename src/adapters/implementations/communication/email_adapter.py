@@ -105,7 +105,9 @@ class EmailAdapter(BaseAdapter):
                     "from_email": {"type": "string", "description": "Override sender email"},
                     "from_name": {"type": "string", "description": "Override sender name"},
                     "reply_to": {"type": "string", "description": "Reply-to address"},
-                    "attachments": {"type": "array", "description": "File attachments: {filename, content, content_type, is_base64}, or {file_id, filename?, content_type?} for a file a step of this run generated (read from the run's own tenant)"}
+                    "attachments": {"type": "array", "description": "File attachments: {filename, content, content_type, is_base64}, or {file_id, filename?, content_type?} for a file a step of this run generated (read from the run's own tenant)"},
+                    "track_clicks": {"type": "boolean", "description": "SendGrid: false sends links as written (no click-tracking redirect); omitted keeps the account setting. SMTP ignores it"},
+                    "track_opens": {"type": "boolean", "description": "SendGrid: false adds no open-tracking pixel; omitted keeps the account setting. SMTP ignores it"}
                 },
                 required_parameters=["to", "subject", "body"],
                 async_supported=True,
@@ -160,6 +162,17 @@ class EmailAdapter(BaseAdapter):
         else:
             raise ValueError(f"Unknown capability: {request.capability}")
     
+    @staticmethod
+    def _tracking_settings(params: Dict[str, Any]) -> Dict[str, Any]:
+        """SendGrid ``tracking_settings`` for an explicit ``track_clicks`` / ``track_opens`` (a real bool
+        only; anything else leaves the account's own setting in force)."""
+        out: Dict[str, Any] = {}
+        if isinstance(params.get("track_clicks"), bool):
+            out["click_tracking"] = {"enable": params["track_clicks"], "enable_text": params["track_clicks"]}
+        if isinstance(params.get("track_opens"), bool):
+            out["open_tracking"] = {"enable": params["track_opens"]}
+        return out
+
     async def _send_via_sendgrid(self, request: AdapterRequest) -> AdapterResponse:
         start_time = datetime.utcnow()
         params = request.parameters
@@ -184,6 +197,8 @@ class EmailAdapter(BaseAdapter):
             }
             if reply_to := params.get("reply_to"):
                 payload["reply_to"] = {"email": reply_to}
+            if tracking := self._tracking_settings(params):
+                payload["tracking_settings"] = tracking
             files = await self._resolve_attachments(params.get("attachments") or [],
                                                     (request.context or {}).get("tenant_id"))
             if files:

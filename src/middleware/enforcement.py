@@ -53,37 +53,6 @@ class EnforcementMiddleware(BaseHTTPMiddleware):
         "/api/v1/users/me",
     }
     
-    # Map endpoints to limit types
-    ENDPOINT_LIMITS = {
-        "/api/workflows": LimitType.WORKFLOWS,
-        "/api/adapters": LimitType.ADAPTERS,
-        "/api/users": LimitType.USERS,
-        "/api/sessions": LimitType.SESSIONS,
-        "/api/agents": LimitType.AGENTS,
-    }
-    
-    # Features required by endpoint pattern
-    ENDPOINT_FEATURES = {
-        "/api/business/": ["business_adapters", "approval_workflows"],
-        "/api/enterprise/": ["enterprise_adapters", "multi_tenant"],
-        "/api/approvals/": ["approval_workflows"],
-        "/api/compliance/": ["compliance"],
-        "/api/federation/": ["federation"],
-        "/api/analytics/advanced": ["advanced_analytics"],
-        "/api/ai-governance/": ["ai_governance"],
-        "/api/a2a/": ["a2a_protocol"],
-        "/api/sla/": ["sla_monitoring"],
-        "/api/organizations/": ["organization_management"],
-        "/api/teams/": ["team_management"],
-        "/api/oauth/": ["oauth2_oidc"],
-        "/api/saml/": ["saml_sso"],
-        "/api/tenants/": ["multi_tenant"],
-        "/api/geo-routing/": ["geographic_routing"],
-        "/api/audit/": ["audit_logging"],
-        "/api/subscriptions/": ["subscription_licensing"],
-        "/api/learning-loops/": ["learning_loops"],
-    }
-    
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         """Process request with enforcement checks."""
         
@@ -126,23 +95,6 @@ class EnforcementMiddleware(BaseHTTPMiddleware):
                         content=trial_error
                     )
 
-            # Check feature access
-            feature_error = await self._check_feature_access(request, tenant_id)
-            if feature_error:
-                return JSONResponse(
-                    status_code=403,
-                    content=feature_error
-                )
-            
-            # Check resource limits for creation endpoints
-            if request.method in ["POST", "PUT"] and self._is_resource_endpoint(request.url.path):
-                limit_error = await self._check_resource_limits(request, tenant_id)
-                if limit_error:
-                    return JSONResponse(
-                        status_code=402,
-                        content=limit_error
-                    )
-            
             # Process request
             response = await call_next(request)
             
@@ -276,15 +228,6 @@ class EnforcementMiddleware(BaseHTTPMiddleware):
 
         return None
 
-    def _is_resource_endpoint(self, path: str) -> bool:
-        """Check if endpoint creates resources that count against limits."""
-        
-        for endpoint in self.ENDPOINT_LIMITS:
-            if path.startswith(endpoint):
-                return True
-        
-        return False
-    
     async def _get_tenant_id(self, request: Request) -> Optional[str]:
         """Extract tenant ID from request context."""
         
@@ -315,78 +258,6 @@ class EnforcementMiddleware(BaseHTTPMiddleware):
         except Exception as e:
             logger.debug(f"Could not extract tenant_id: {e}")
 
-        return None
-    
-    async def _check_feature_access(
-        self,
-        request: Request,
-        tenant_id: str
-    ) -> Optional[Dict[str, Any]]:
-        """Check if tenant has access to requested feature."""
-        
-        path = request.url.path
-        
-        # Check each feature pattern
-        for pattern, required_features in self.ENDPOINT_FEATURES.items():
-            if pattern in path:
-                async with get_session_maker()() as db:
-                    enforcer = LicenseEnforcer(db)
-
-                    for feature in required_features:
-                        if not await enforcer.check_feature(tenant_id, feature):
-                            tenant_info = await enforcer._get_tenant_info(tenant_id)
-                            current_edition = Edition(tenant_info["edition"])
-                            response = get_feature_upgrade_info(feature, current_edition)
-                            response["upgrade_options"] = enforcer._get_upgrade_path(
-                                tenant_info["edition"]
-                            )
-                            return response
-                break
-        
-        return None
-    
-    async def _check_resource_limits(
-        self,
-        request: Request,
-        tenant_id: str
-    ) -> Optional[Dict[str, Any]]:
-        """Check if creating resource would exceed limits."""
-        
-        path = request.url.path
-        
-        # Determine limit type
-        limit_type = None
-        for endpoint, lt in self.ENDPOINT_LIMITS.items():
-            if path.startswith(endpoint):
-                limit_type = lt
-                break
-        
-        if not limit_type:
-            return None
-        
-        # Check limit
-        async with get_session_maker()() as db:
-            enforcer = LicenseEnforcer(db)
-
-            try:
-                result = await enforcer.check_limit(
-                    tenant_id=tenant_id,
-                    limit_type=limit_type,
-                    increment=1
-                )
-
-                # Log warnings
-                if result.get("warning"):
-                    logger.warning(f"Limit warning for {tenant_id}: {result['warning']}")
-
-                # In soft mode, allow but return warning header
-                if result.get("warning") and not result.get("allowed", True):
-                    request.state.limit_warning = result["warning"]
-
-            except LimitExceededException as e:
-                # Re-raise to be caught by outer handler
-                raise
-        
         return None
     
     async def _track_usage(

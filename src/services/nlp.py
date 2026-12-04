@@ -1169,6 +1169,8 @@ Return ONLY a single number (the index). Example: 5
         # Nor a reserved name: those name the workflows an identity is granted to.
         check_workflow_name(name, is_admin=False)
 
+        from core.enforcement_dependency import enforce_workflow_creation
+        await enforce_workflow_creation(self.db, tenant_id or writer_tenant(self.db))
         workflow = WorkflowDefinition(
             name=name,
             description=f"Generated from: {prompt[:200]}...",

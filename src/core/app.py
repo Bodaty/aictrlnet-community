@@ -124,52 +124,9 @@ class AICtrlNetApp:
                 from adapters.registry import adapter_registry
                 from adapters.models import AdapterCategory
                 
-                # Get all available adapter mappings from factory
-                available_mappings = AdapterFactory.get_available_adapters()
-                logger.info(f"Found {len(available_mappings)} adapter mappings in factory")
-                
-                # Register each adapter class with the registry
-                registered_count = 0
-                failed_count = 0
-                
-                for adapter_type, class_path in available_mappings.items():
-                    try:
-                        # Load the adapter class
-                        adapter_class = AdapterFactory._load_adapter_class(class_path)
-                        
-                        # Determine category from adapter type
-                        category = AdapterFactory._determine_category(adapter_type, {})
-                        
-                        # Register the class (not an instance) with the registry
-                        adapter_registry.register_adapter_class(
-                            adapter_type,
-                            adapter_class,
-                            category,
-                            description=f"{adapter_type} adapter"
-                        )
-                        registered_count += 1
-                        logger.debug(f"Registered adapter class: {adapter_type}")
-                        
-                    except Exception as e:
-                        failed_count += 1
-                        logger.warning(f"Failed to register adapter class {adapter_type}: {e}")
-                
-                logger.info(f"Adapter class registration complete: {registered_count} succeeded, {failed_count} failed")
-                
-                # Register MCP adapter manually (it's not in the database but needed for MCP protocol)
-                try:
-                    from adapters.implementations.ai.mcp_client_adapter import MCPClientAdapter
-                    from adapters.models import AdapterCategory
-                    adapter_registry.register_adapter_class(
-                        "mcp-client",
-                        MCPClientAdapter,
-                        AdapterCategory.AI,
-                        description="MCP Protocol Client Adapter"
-                    )
-                    logger.info("Registered MCP client adapter class")
-                except Exception as e:
-                    logger.warning(f"Failed to register MCP adapter: {e}")
-                
+                from adapters.registration import register_community_adapter_classes
+                register_community_adapter_classes()
+
                 # Now create instances for critical internal service adapters that should always be running
                 # These are special adapters that connect to our internal services
                 critical_adapters = []

@@ -127,3 +127,26 @@ async def test_channel_outbound_email_unconfigured_does_not_attempt(monkeypatch)
     result = await channel_outbound.send_text("email", "p@example.org", "hello")
     assert not result.delivered
     assert result.reason == "email not configured"
+
+
+@pytest.mark.parametrize("params,expected", [
+    ({}, None),
+    ({"track_clicks": False}, {"click_tracking": {"enable": False, "enable_text": False}}),
+    ({"track_clicks": False, "track_opens": False},
+     {"click_tracking": {"enable": False, "enable_text": False}, "open_tracking": {"enable": False}}),
+    ({"track_clicks": "false"}, None),  # only a real bool changes the account's setting
+])
+@pytest.mark.asyncio
+async def test_sendgrid_tracking_is_set_per_message_only_when_asked(monkeypatch, params, expected):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202)
+
+    _patch_httpx(monkeypatch, handler)
+    response = await EmailAdapter(_sendgrid_config()).execute(AdapterRequest(
+        capability="send_email",
+        parameters={"to": "person@example.org", "subject": "s", "body": "b", **params}))
+    assert response.status == "success", response.error
+    assert seen["body"].get("tracking_settings") == expected

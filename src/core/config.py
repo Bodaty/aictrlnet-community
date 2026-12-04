@@ -736,6 +736,18 @@ def get_deployment_type() -> str:
     return "cloud" if os.getenv("K_SERVICE") else "self-hosted"
 
 
+def plan_limits_enforced() -> bool:
+    """Hosted plan limits are switched on (tenant-per-signup Phase C).
+
+    Off by default, so merging and deploying the code changes nothing on the
+    hosted service; hosted then behaves as before Phase C. Switching on is its
+    own step with Bobby's go: the day-one count, the internal-plan grant, the
+    count again, then ``PLAN_LIMITS_ENFORCED=true`` via
+    ``gcloud run services update --update-env-vars``. Self-hosted ignores it.
+    """
+    return (os.getenv("PLAN_LIMITS_ENFORCED") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 # Don't create a global instance - use get_settings() instead
 # This ensures environment variables are loaded correctly
 _settings = None

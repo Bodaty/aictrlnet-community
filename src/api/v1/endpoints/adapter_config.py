@@ -11,6 +11,7 @@ from pydantic import UUID4
 from core.database import get_db
 from core.dependencies import get_edition, get_current_user_safe
 from core.security import get_current_active_user
+from core.enforcement_dependency import enforce_adapter_limit
 from models.adapter_config import UserAdapterConfig
 from schemas.adapter_config import (
     AdapterConfigCreate,
@@ -111,6 +112,7 @@ async def create_adapter_config(
     config_data: AdapterConfigCreate,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user_safe),
+    _limit=Depends(enforce_adapter_limit),
 ):
     """Create a new adapter configuration."""
     service = AdapterConfigService(db)

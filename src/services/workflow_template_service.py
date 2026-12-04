@@ -675,6 +675,8 @@ class WorkflowTemplateService:
         
         # Create workflow definition with enhanced metadata
         tenant_id = writer_tenant(db)
+        from core.enforcement_dependency import enforce_workflow_creation
+        await enforce_workflow_creation(db, tenant_id)
         workflow_def = WorkflowDefinition(
             name=request.name,
             description=request.description or template.description,
