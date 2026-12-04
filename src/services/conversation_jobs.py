@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select, text, update
+from core import background_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ def schedule_purge() -> None:
         except Exception as exc:
             logger.warning("[files] stale staged blob sweep failed: %s", exc)
 
-    task = asyncio.get_running_loop().create_task(purge(), name="conversation-job-purge")
+    task = background_tasks.spawn(purge(), name="conversation-job-purge")
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     record_started("conversation_job_purge")
@@ -247,7 +248,7 @@ async def start(dispatcher, tool_name: str, arguments: Dict[str, Any], user_id: 
         })
 
     _owned[job_id] = (owner, tenant_id)
-    task = asyncio.get_running_loop().create_task(
+    task = background_tasks.spawn(
         _run(type(dispatcher), dispatcher.edition, tenant_id, job_id, owner, tool_name,
              arguments or {}, str(user_id), dict(context or {})),
         name=f"conversation-job:{tool_name}",

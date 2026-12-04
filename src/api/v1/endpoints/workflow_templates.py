@@ -5,7 +5,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.database import get_db
+from core.database import get_admin_db, get_db
+from core.dependencies import require_superuser
 from core.security import get_current_active_user
 from models.user import User
 from schemas.workflow_templates import (
@@ -351,13 +352,14 @@ async def create_template(
 
 @router.post("/initialize-system-templates", response_model=SuccessResponse)
 async def initialize_system_templates(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    _: None = Depends(require_superuser),
+    db: AsyncSession = Depends(get_admin_db),
 ) -> SuccessResponse:
     """Initialize system templates by scanning the template directory.
-    
+
     This endpoint scans the /workflow-templates/system directory and registers
-    all found templates as system templates in the database.
+    all found templates as system templates in the database. System templates
+    belong to no tenant, so only a platform administrator may run it.
     """
     try:
         count = await template_service.initialize_system_templates(db)

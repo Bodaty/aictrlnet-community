@@ -203,15 +203,16 @@ async def test_a_started_run_is_reported_started_even_if_it_cannot_be_described(
 
     monkeypatch.setattr(module, "definition_for", definition)
     monkeypatch.setattr(module.event_bus, "publish", publish)
-    # The run's background task goes in a set of this test's own, and is awaited here: left in
-    # the module's set, it belongs to this test's event loop and breaks any later test that
-    # gathers that set (test_cancel_execution_stops_run).
-    monkeypatch.setattr(module, "_background_tasks", set())
+    # The run's background task goes in a registry of this test's own, and is awaited here: left
+    # in the app's registry, it belongs to this test's event loop and breaks any later test that
+    # gathers it (test_cancel_execution_stops_run).
+    from core import background_tasks
+    monkeypatch.setattr(background_tasks, "TASKS", set())
     service = module.WorkflowExecutionService.__new__(module.WorkflowExecutionService)
     service.db = db
     service._execute_workflow_locally = run_locally
     response = await service.start_execution(run.id)
-    await asyncio.gather(*module._background_tasks)
+    await asyncio.gather(*background_tasks.TASKS)
     assert response.status == WorkflowExecutionStatus.RUNNING and response.id == run.id
     assert len(db.added) == 1 and db.commits == 1
 

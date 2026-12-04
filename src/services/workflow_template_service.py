@@ -124,6 +124,62 @@ def _relative_to_root(path: str, root) -> Optional[str]:
     return os.path.relpath(real, real_root)
 
 
+# Community's own template tree, as each image ships it:
+# - this module's edition root: editions/community/workflow-templates, i.e.
+#   /workspace/editions/community/workflow-templates in the Business and Enterprise
+#   images (editions/business/Dockerfile:17, editions/enterprise/Dockerfile:26,
+#   selfhosted/Dockerfile.enterprise:20, gcp/dockerfiles/Dockerfile.enterprise-service:24,
+#   gcp/dockerfiles/Dockerfile.enterprise-seed-job:20) and /app/workflow-templates in
+#   Community's (editions/community/Dockerfile:12, COPY . /app);
+# - /app/workflow-templates and /workflow-templates, where compose mounts it.
+# Never a path relative to the working directory: the seed scripts run from each
+# edition's directory (selfhosted/startup-enterprise.sh run_seed), and from Business's
+# a relative "workflow-templates" is Business's tree, whose templates were then seeded
+# and labelled as Community's.
+_COMMUNITY_TEMPLATE_ROOTS = (
+    Path(__file__).resolve().parents[2] / "workflow-templates",
+    Path("/app/workflow-templates"),
+    Path("/workflow-templates"),
+)
+
+
+def community_template_root() -> Optional[Path]:
+    """Community's template tree: $AICTRLNET_TEMPLATE_DIR if set, else the first shipped root with a system/ dir."""
+    override = os.environ.get("AICTRLNET_TEMPLATE_DIR")
+    if override:
+        return Path(override)
+    for root in _COMMUNITY_TEMPLATE_ROOTS:
+        if (root / "system").is_dir():
+            return root
+    return None
+
+
+_EDITION_ORDER = ("community", "business", "enterprise")
+
+
+def visible_editions(edition: Optional[str]) -> List[str]:
+    """The template editions a running edition offers: its own and every lower one."""
+    edition = (edition or "community").lower()
+    if edition not in _EDITION_ORDER:
+        return ["community"]
+    return list(_EDITION_ORDER[:_EDITION_ORDER.index(edition) + 1])
+
+
+def reconcile_system_template_edition(row, definition_path: str, edition: str) -> bool:
+    """Correct a seeded system template's edition from the file that defines it.
+
+    Seeding is first-name-wins, and a template's label depended on which loader
+    reached it first (Business's templates were labelled Community's when a seed
+    ran from Business's directory). A row is corrected only when it is this file's
+    row: same name (the caller's lookup) and the same stored definition_path.
+    Returns True when the label changed.
+    """
+    if row.definition_path == definition_path and row.edition != edition:
+        row.edition = edition
+        return True
+    return False
+
+
 # Synchronous filesystem primitives. Async callers MUST reach these through
 # asyncio.to_thread: a blocking syscall on the event loop parks the whole
 # worker in uninterruptible D-state whenever the VirtioFS mount stalls, and a
@@ -157,50 +213,21 @@ class WorkflowTemplateService:
     
     def __init__(self):
         """Initialize the workflow template service."""
-        # Set up base template directory (Community only)
-        # Try multiple locations in order of preference, but be explicit about Community templates
-        community_template_paths = [
-            Path("/app/workflow-templates"),  # Community container
-            Path("/workflow-templates"),  # Volume mount
-            Path("workflow-templates")  # Development
-        ]
-        
-        # Choose the FIRST Community template location that exists and has Community templates
-        self.base_template_dir = None
-        for template_path in community_template_paths:
-            if template_path.exists():
-                system_path = template_path / "system"
-                if system_path.exists():
-                    # Check if this contains Community-specific templates
-                    community_categories = {'communication', 'data', 'reliability'}
-                    found_categories = {d.name for d in system_path.iterdir() if d.is_dir()}
-                    
-                    # If this path contains ANY Community categories, use it
-                    if community_categories.intersection(found_categories):
-                        self.base_template_dir = template_path
-                        logger.info(f"Community service using template directory: {template_path.absolute()}")
-                        logger.info(f"Found Community categories: {found_categories.intersection(community_categories)}")
-                        break
-        
+        self.base_template_dir = community_template_root()
         if self.base_template_dir is None:
-            # Fallback: prefer user home directory for pip installs, /app for Docker
-            import os
-            home_templates = Path.home() / ".aictrlnet" / "workflow-templates"
-            if os.environ.get("AICTRLNET_TEMPLATE_DIR"):
-                self.base_template_dir = Path(os.environ["AICTRLNET_TEMPLATE_DIR"])
-            elif Path("/app").exists() and os.access("/app", os.W_OK):
-                self.base_template_dir = Path("/app/workflow-templates")
-            else:
-                self.base_template_dir = home_templates
+            # Every image ships Community's tree (see community_template_root); none
+            # found means a broken image. User templates no longer live here (they are
+            # in the database), so this only leaves Community's system templates unseeded.
+            self.base_template_dir = Path.home() / ".aictrlnet" / "workflow-templates"
             logger.warning(f"No Community templates found, using fallback: {self.base_template_dir.absolute()}")
-        
+        else:
+            logger.info(f"Community templates: {self.base_template_dir}")
+
         self.system_dir = self.base_template_dir / "system"
         self.org_dir = self.base_template_dir / "organization"
         self.personal_dir = self.base_template_dir / "personal"
-        
-        # Create directories if they don't exist
-        for directory in [self.system_dir, self.org_dir, self.personal_dir]:
-            directory.mkdir(parents=True, exist_ok=True)
+        # Nothing is written under these: the root is the image's own tree, and user
+        # templates are stored in the database. personal_dir/org_dir only name a template.
     
     def _load_template_preview(self, definition_path: str) -> Optional[Dict[str, Any]]:
         """Load preview data from a template definition file."""
@@ -1499,17 +1526,11 @@ class WorkflowTemplateService:
         count = 0
         errors = []
         skipped = 0
-        
-        # Define Community-specific template categories ONLY
-        # This prevents loading Business/Enterprise templates when this method is called via super()
-        community_categories = {'communication', 'data', 'reliability'}
-        
-        logger.info(f"Community service initializing templates for categories: {community_categories}")
-        
-        # Scan system template directory, but ONLY Community categories
-        scanned = await asyncio.to_thread(
-            _list_category_json_files, self.system_dir, community_categories
-        )
+        relabelled = 0
+
+        # self.system_dir is Community's own tree (community_template_root), so every
+        # category in it is Community's.
+        scanned = await asyncio.to_thread(_list_category_json_files, self.system_dir)
         for category_dir, template_files in scanned:
             logger.info(f"Processing Community category: {category_dir.name}")
             for template_file in template_files:
@@ -1534,11 +1555,14 @@ class WorkflowTemplateService:
                             )
                         )
                     )
-                    if existing.scalar_one_or_none():
-                        logger.debug(f"Template already exists: {template_data.get('name')}")
+                    definition_path = str(template_file.relative_to(self.base_template_dir.parent))
+                    row = existing.scalar_one_or_none()
+                    if row:
+                        if reconcile_system_template_edition(row, definition_path, 'community'):
+                            relabelled += 1
                         skipped += 1
                         continue
-                    
+
                     # Force edition to 'community' for all templates loaded by this method
                     template = WorkflowTemplate(
                         name=template_data.get('name'),
@@ -1549,7 +1573,7 @@ class WorkflowTemplateService:
                         is_public=True,
                         is_system=True,
                         version=int(template_data.get('version', '1.0.0').split('.')[0]),
-                        definition_path=str(template_file.relative_to(self.base_template_dir.parent)),
+                        definition_path=definition_path,
                         complexity=template_data.get('complexity', 'moderate'),
                         estimated_duration=template_data.get('estimatedDuration'),
                         required_adapters=template_data.get('requiredAdapters', []),
@@ -1581,6 +1605,7 @@ class WorkflowTemplateService:
         logger.info("Community template initialization complete:")
         logger.info(f"  - Loaded: {count} templates")
         logger.info(f"  - Skipped (already exist): {skipped} templates")
+        logger.info(f"  - Edition label corrected: {relabelled} templates")
         if errors:
             logger.warning(f"  - Errors: {len(errors)} templates failed to load")
             for error in errors[:5]:  # Show first 5 errors

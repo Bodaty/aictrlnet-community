@@ -31,6 +31,7 @@ from services.conversation_budgets import (
     enforcement_mode,
     provider_class_for,
 )
+from core import background_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -435,7 +436,7 @@ def run_after_turn(
         except Exception as exc:  # post-turn work must never surface to a user
             logger.warning("[after-turn] %s failed: %s", name, exc)
 
-    task = asyncio.get_running_loop().create_task(runner(), name=f"after-turn:{name}")
+    task = background_tasks.spawn(runner(), name=f"after-turn:{name}")
     _background.add(task)
     task.add_done_callback(_background.discard)
     return True

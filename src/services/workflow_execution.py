@@ -28,6 +28,7 @@ from nodes.executor import NodeExecutor
 from nodes.models import ExecutionHandedOff
 from nodes.registry import node_registry
 from events.event_bus import event_bus
+from core import background_tasks
 from core.database import get_session_maker
 from core.tenant_context import get_current_tenant_id
 
@@ -175,10 +176,10 @@ def node_config_from_definition(node_def: Dict[str, Any]):
         skip_condition=skip_condition if isinstance(skip_condition, str) and skip_condition.strip() else None,
     )
 
-# Strong references to background workflow tasks. asyncio.create_task returns a
-# Task that the event loop only weakly references; without this set, the task
-# can be GC'd before completion. add_done_callback removes the entry once done.
-_background_tasks: set = set()
+# The app's registry of background tasks (core.background_tasks), which keeps
+# the strong reference each run needs. Kept under this name for the callers and
+# tests that read it; it holds every registered task, not only workflow runs.
+_background_tasks: set = background_tasks.TASKS
 
 
 class WorkflowExecutionService:
@@ -370,11 +371,10 @@ class WorkflowExecutionService:
             # any other tenant — meaning the executor never actually runs
             # them.
             tenant_id_str = execution.tenant_id or get_current_tenant_id()
-            _task = asyncio.create_task(
-                self._execute_workflow_locally(execution_id, tenant_id=tenant_id_str)
+            background_tasks.spawn(
+                self._execute_workflow_locally(execution_id, tenant_id=tenant_id_str),
+                name=f"workflow-run-{execution_id}",
             )
-            _background_tasks.add(_task)
-            _task.add_done_callback(_background_tasks.discard)
         else:
             # Send execution request to agent via IAM
             await self._send_execution_to_agent(execution_id, agent_id)
@@ -1108,11 +1108,10 @@ class WorkflowExecutionService:
         # unreferenced task can be GC'd mid-flight, leaving the execution
         # stuck in 'resuming'.
         tenant_id_str = execution.tenant_id or get_current_tenant_id()
-        _task = asyncio.create_task(
-            self._execute_workflow_locally(execution_id, tenant_id=tenant_id_str)
+        background_tasks.spawn(
+            self._execute_workflow_locally(execution_id, tenant_id=tenant_id_str),
+            name=f"workflow-run-{execution_id}",
         )
-        _background_tasks.add(_task)
-        _task.add_done_callback(_background_tasks.discard)
         
         await self.db.refresh(execution)
         return WorkflowExecutionResponse.model_validate(execution)

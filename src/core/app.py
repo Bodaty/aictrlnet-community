@@ -90,6 +90,8 @@ class AICtrlNetApp:
                 for attempt in range(5):
                     try:
                         async with get_session_maker()() as db:
+                            # System templates belong to no tenant; seed and correct them as admin.
+                            db.info["is_admin"] = True
                             template_service = create_workflow_template_service()
                             count = await template_service.initialize_system_templates(db)
                             logger.info(f"Initialized {count} Community workflow templates")
@@ -215,6 +217,8 @@ class AICtrlNetApp:
             except Exception as e:
                 logger.warning(f"MCP cleanup: {e}")
 
+            from core.background_tasks import report_at_shutdown
+            report_at_shutdown()
             await close_db()
             logger.info("Database connections closed")
 

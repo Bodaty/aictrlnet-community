@@ -30,6 +30,7 @@ from sqlalchemy import text
 
 # Import from Community edition
 from llm.models import ToolDefinition, ToolResult, ToolRecoveryStrategy, ChainResult
+from core import background_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -1709,7 +1710,7 @@ def _abandon_guarded(task, session) -> None:
                 logger.warning(f"[tool-guard] could not invalidate a cancelled tool's session: {exc}")
 
         try:
-            cleanup = asyncio.get_running_loop().create_task(dispose())
+            cleanup = background_tasks.spawn(dispose())
         except RuntimeError:
             return  # loop closed (shutdown)
         _GUARDED_TASKS.add(cleanup)
@@ -2963,6 +2964,7 @@ class ToolDispatcher:
         try:
             from sqlalchemy import select, func, or_
             from models.workflow_templates import WorkflowTemplate
+            from services.workflow_template_service import visible_editions
 
             edition = self.edition.value if self.edition else 'community'
             category = args.get('category')
@@ -2982,7 +2984,8 @@ class ToolDispatcher:
                     WorkflowTemplate.is_system == True,
                 )
             ).where(
-                WorkflowTemplate.edition == edition
+                # Accretive: an edition offers its own templates and every lower edition's.
+                WorkflowTemplate.edition.in_(visible_editions(edition))
             )
 
             if category:
@@ -3097,6 +3100,7 @@ class ToolDispatcher:
         try:
             from sqlalchemy import select, func
             from models.workflow_templates import WorkflowTemplate
+            from services.workflow_template_service import visible_editions
 
             edition = self.edition.value if self.edition else 'community'
 
@@ -3105,7 +3109,7 @@ class ToolDispatcher:
                     WorkflowTemplate.category,
                     func.count(WorkflowTemplate.id).label('count')
                 )
-                .where(WorkflowTemplate.edition == edition)
+                .where(WorkflowTemplate.edition.in_(visible_editions(edition)))
                 .where(WorkflowTemplate.category.isnot(None))
                 .group_by(WorkflowTemplate.category)
                 .order_by(func.count(WorkflowTemplate.id).desc())

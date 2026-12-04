@@ -742,7 +742,7 @@ GET /api/v1/workflow-templates/health
 POST /api/v1/workflow-templates/initialize-system-templates
 ```
 
-Scans the template directory and registers all found templates as system templates.
+Scans the template directory and registers all found templates as system templates. Requires a platform administrator (superuser); other users get 403.
 
 ---
 

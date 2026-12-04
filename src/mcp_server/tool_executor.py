@@ -43,6 +43,7 @@ from .plan_gate import (
 from .rate_bucket import RateError, check_rate
 from .scopes import scopes_satisfy
 from .tools import TOOL_SCOPES
+from core import background_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -1350,7 +1351,7 @@ async def _handle_generate_adapter(
         except Exception as e:
             logger.exception("Background generate_adapter failed: %s", e)
 
-    _gen_task = _asyncio.create_task(_run_generation())
+    _gen_task = background_tasks.spawn(_run_generation())
     _BACKGROUND_TASKS.add(_gen_task)
     _gen_task.add_done_callback(_BACKGROUND_TASKS.discard)
 
@@ -1432,7 +1433,7 @@ async def _handle_self_extend(
         except Exception as e:
             logger.exception("Background self_extend generation failed: %s", e)
 
-    _gen_task = _asyncio.create_task(_run_generation())
+    _gen_task = background_tasks.spawn(_run_generation())
     _BACKGROUND_TASKS.add(_gen_task)
     _gen_task.add_done_callback(_BACKGROUND_TASKS.discard)
 

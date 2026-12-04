@@ -24,6 +24,7 @@ from schemas.iam import (
     IAMFlowData, IAMSystemMetrics, IAMAgentMetrics,
     IAMCommunicationPatterns, IAMErrorLog
 )
+from core import background_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +292,7 @@ class IAMService:
         await self.db.refresh(message)
         
         # Process message delivery asynchronously
-        _delivery_task = asyncio.create_task(
+        _delivery_task = background_tasks.spawn(
             self._process_message_delivery(message.id, message.tenant_id))
         _BACKGROUND_TASKS.add(_delivery_task)
         _delivery_task.add_done_callback(_BACKGROUND_TASKS.discard)
