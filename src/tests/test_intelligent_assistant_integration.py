@@ -85,6 +85,7 @@ async def pattern_learning_service(db: AsyncSession) -> PatternLearningService:
 class TestCompleteConversationalFlow:
     """Test complete conversational flows end-to-end."""
 
+    @pytest.mark.requires_lane_model  # process_message detects intent with the lane's 8B
     @pytest.mark.asyncio
     async def test_multi_turn_conversation_with_context(
         self,
@@ -145,6 +146,7 @@ class TestCompleteConversationalFlow:
         assert len(messages) >= 3
         assert messages[0].content == "I want to improve my customer service"
 
+    @pytest.mark.requires_lane_model  # process_message detects intent with the lane's 8B
     @pytest.mark.asyncio
     async def test_simple_intent_extraction(
         self,
