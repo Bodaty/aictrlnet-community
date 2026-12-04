@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from core.config import get_settings
 from core.cache import get_cache
-from core.database import get_session_maker
+from core.database import bind_session_tenant, get_session_maker
 
 logger = logging.getLogger(__name__)
 
@@ -56,18 +56,25 @@ class UsageTracker:
         self._flush_task = asyncio.create_task(flush_loop())
 
     @contextlib.asynccontextmanager
-    async def _session(self, db: Optional[AsyncSession] = None):
+    async def _session(self, db: Optional[AsyncSession] = None, tenant_id: Optional[str] = None):
         """Yield the caller's session, else the bound one, else a fresh one.
 
         The session-maker fallback is what keeps the module-global tracker
         safe: it must never run DB work on a session owned by another
-        request (AsyncSession is not concurrency-safe).
+        request (AsyncSession is not concurrency-safe). A fresh session is
+        bound to ``tenant_id``: the usage tables are under row-level security,
+        and the tenant asked about need not be the caller's context. Nothing
+        here reads across tenants as admin: the cross-tenant reports
+        (``get_top_users``, ``create_monthly_summary``, uncalled today) run as
+        the caller's tenant until a trusted job gives them a system session.
         """
         session = db if db is not None else self.db
         if session is not None:
             yield session
         else:
             async with get_session_maker()() as fresh:
+                if tenant_id:
+                    bind_session_tenant(fresh, tenant_id)
                 yield fresh
     
     async def track_usage(
@@ -119,13 +126,21 @@ class UsageTracker:
             await self._flush_metrics(self.db, buffer_copy)
             return
 
-        # Metrics are best-effort: a flush failure (including session
-        # acquisition) must never propagate into a user request.
-        try:
-            async with get_session_maker()() as db:
-                await self._flush_metrics(db, buffer_copy)
-        except Exception as e:
-            logger.error(f"Usage metric flush failed: {e}")
+        # One buffer holds every tenant's metrics, and usage_metrics is under
+        # row-level security: each tenant's are written on a session bound to
+        # it, never on whichever tenant the flushing task happens to carry.
+        by_tenant: Dict[str, Dict[str, Any]] = defaultdict(dict)
+        for key, metrics in buffer_copy.items():
+            by_tenant[key.split(":", 1)[0]][key] = metrics
+        for tenant_id, metrics in by_tenant.items():
+            # Metrics are best-effort: a flush failure (including session
+            # acquisition) must never propagate into a user request.
+            try:
+                async with get_session_maker()() as db:
+                    bind_session_tenant(db, tenant_id)
+                    await self._flush_metrics(db, metrics)
+            except Exception as e:
+                logger.error(f"Usage metric flush failed: {e}")
 
     async def _flush_metrics(self, db: AsyncSession, buffer_copy: Dict[str, Any]):
         """Persist a copied buffer to the given session."""
@@ -206,7 +221,7 @@ class UsageTracker:
         if metric_types:
             query = query.where(UsageMetric.metric_type.in_(metric_types))
 
-        async with self._session(db) as session:
+        async with self._session(db, tenant_id) as session:
             result = await session.execute(query)
             rows = result.all()
         
@@ -257,7 +272,7 @@ class UsageTracker:
         start_date = datetime.utcnow() - timedelta(days=days)
 
         # Query grouped by time period
-        async with self._session(db) as session:
+        async with self._session(db, tenant_id) as session:
             result = await session.execute(
                 select(
                     date_trunc.label("period"),

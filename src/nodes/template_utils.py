@@ -169,10 +169,16 @@ async def get_adapter_credentials_for_tenant(
                 # key: the adapter-config service stores every default-tenant user's row
                 # with a NULL tenant. Only a row a platform administrator saved is the
                 # platform's shared key.
+                # The administrators are read on an admin session: under row-level
+                # security this session sees only its own tenant's users.
                 from models.user import User
 
+                async with get_session_maker()() as admin:
+                    admin.info["is_admin"] = True
+                    platform_admins = (await admin.execute(
+                        select(User.id).where(User.is_superuser.is_(True)))).scalars().all()
                 shared = (UserAdapterConfig.tenant_id.is_(None)) & UserAdapterConfig.user_id.in_(
-                    select(User.id).where(User.is_superuser.is_(True)))
+                    [str(u) for u in platform_admins])
             creds = await _load(session, shared)
             if creds:
                 logger.info(
@@ -377,9 +383,16 @@ async def resolve_adapter_credentials(
             connected=False,
         )
 
-    from core.database import get_session_maker
+    from core.database import bind_session_tenant, get_session_maker
+    from core.tenant_binding import tenant_of_user
+    from core.tenant_context import get_tenant_id_or_none
 
+    # The token's user, account and provider rows are the user's tenant's: bind it,
+    # whoever calls (a run, a request, or a trigger poll with no tenant context).
+    token_tenant = tenant_id or get_tenant_id_or_none() or await tenant_of_user(effective_user)
     async with get_session_maker()() as session:
+        if token_tenant:
+            bind_session_tenant(session, token_tenant)
         try:
             tok = await OAuthTokenManager(session).get_fresh_token(effective_user, provider)
         except (OAuthNotConnected, OAuthRefreshFailed) as exc:

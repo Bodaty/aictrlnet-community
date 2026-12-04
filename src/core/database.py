@@ -136,11 +136,26 @@ def session_tenant(session: AsyncSession) -> str:
     return session.info.get("tenant_id") or get_current_tenant_id()
 
 
+def transaction_tenant(session) -> Optional[str]:
+    """The tenant a transaction of this session runs as, or None for the connect default.
+
+    The session's own binding wins. Without one, the tenant of the task that
+    begins the transaction (``TenantContext``, ``tenant_session``, a request):
+    a session opened inside tenant B's run reads and writes as B, the tenant
+    ``writer_tenant`` already stamps on its rows, never as default-tenant. With
+    neither, None: the connection keeps its connect-time default.
+
+    Read at every transaction begin, in the task that begins it, so a session
+    shared by tasks of different tenants takes each task's own tenant.
+    """
+    return session.info.get("tenant_id") or get_tenant_id_or_none()
+
+
 @event.listens_for(Session, "after_begin")
 def _apply_bound_tenant(session, transaction, connection):
     # One round trip for every transaction-local setting this transaction needs.
     calls, params = [], {}
-    tenant_id = session.info.get("tenant_id")
+    tenant_id = transaction_tenant(session)
     if tenant_id:
         calls.append("set_config('app.current_tenant_id', :tenant_id, true)")
         params["tenant_id"] = tenant_id
