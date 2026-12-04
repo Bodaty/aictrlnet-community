@@ -30,7 +30,8 @@ from fastapi import Response
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
-from smoke_common.db_probe import require_database  # <repo>/tests is on sys.path via ../conftest.py's egress-guard block
+from smoke_common.db_probe import require_database
+from smoke_common.db_session_defaults import as_tenant  # <repo>/tests is on sys.path via ../conftest.py's egress-guard block
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 for _p in (str(_REPO_ROOT / "editions" / "community" / "src"),):
@@ -40,10 +41,9 @@ for _p in (str(_REPO_ROOT / "editions" / "community" / "src"),):
 from models.community_complete import WorkflowDefinition  # noqa: E402
 from schemas.workflow import WorkflowUpdate  # noqa: E402
 from api.v1.endpoints.workflows import update_workflow  # noqa: E402
+from core.config import get_settings  # the editions' own connection, never a fallback login
 
-_DB_URL = os.environ.get(
-    "DATABASE_URL", "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet",
-)
+_DB_URL = str(get_settings().DATABASE_URL)
 _TENANT = "test-tenant-wf-metadata"
 _ADMIN = {"id": "admin", "tenant_id": _TENANT, "is_superuser": True}
 
@@ -63,19 +63,25 @@ async def db():
 
 @pytest_asyncio.fixture
 async def workflow_id(db: AsyncSession):
+    # The request is bound to its user's tenant; setup and cleanup use their own session bound to it too.
+    maker = async_sessionmaker(db.bind, class_=AsyncSession, expire_on_commit=False)
+    as_tenant(db, _TENANT)
+
     async def _purge():
-        await db.execute(delete(WorkflowDefinition).where(WorkflowDefinition.tenant_id == _TENANT))
-        await db.commit()
+        async with as_tenant(maker(), _TENANT) as setup:
+            await setup.execute(delete(WorkflowDefinition).where(WorkflowDefinition.tenant_id == _TENANT))
+            await setup.commit()
 
     await _purge()
     wid = str(uuid.uuid4())
-    db.add(WorkflowDefinition(
-        id=wid, name=f"metadata-probe-{wid[:8]}", definition={"nodes": [], "edges": []},
-        tenant_id=_TENANT, active=True,
-        # mirrors what WorkflowService.create_workflow writes
-        workflow_metadata={"status": "draft", "category": "ops", "template_id": "tpl-123"},
-    ))
-    await db.commit()
+    async with as_tenant(maker(), _TENANT) as setup:
+        setup.add(WorkflowDefinition(
+            id=wid, name=f"metadata-probe-{wid[:8]}", definition={"nodes": [], "edges": []},
+            tenant_id=_TENANT, active=True,
+            # mirrors what WorkflowService.create_workflow writes
+            workflow_metadata={"status": "draft", "category": "ops", "template_id": "tpl-123"},
+        ))
+        await setup.commit()
     yield wid
     await _purge()
 

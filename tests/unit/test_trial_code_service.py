@@ -32,12 +32,12 @@ from services.trial_code_service import (
     redeem_trial_code,
     TrialCodeError,
 )
+from smoke_common.db_session_defaults import as_tenant
+from core.config import get_settings  # the editions' own connection, never a fallback login
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL",
-    "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet",
-)
+DATABASE_URL = str(get_settings().DATABASE_URL)
 
+_TENANT = "default-tenant"
 CODES = "TESTCODE90:90:40:2099-12-31,TINYCAP:30:1,EXPIREDCODE:30:10:2020-01-01"
 
 
@@ -79,7 +79,8 @@ def engine():
 @pytest.fixture
 async def db(engine):
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    async with maker() as session:
+    # Seeded rows and the code under test share the one tenant a request of theirs is bound to.
+    async with as_tenant(maker(), _TENANT) as session:
         yield session
 
 
@@ -108,6 +109,7 @@ def _mk_user(**kw):
         email=f"trialcode-{uid}@test.local",
         username=f"trialcode-{uid[:8]}",
         hashed_password="x",
+        tenant_id=_TENANT,
         edition=kw.get("edition", "business"),
         is_active=True,
     )
@@ -118,7 +120,7 @@ def _mk_sub(user, plan, **kw):
     return Subscription(
         id=str(uuid.uuid4()),
         user_id=user.id,
-        tenant_id="default-tenant",
+        tenant_id=_TENANT,
         plan_id=plan.id,
         status=kw.get("status", SubscriptionStatus.TRIALING),
         billing_period=BillingPeriod.MONTHLY,

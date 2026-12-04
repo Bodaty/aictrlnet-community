@@ -38,6 +38,7 @@ import os
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.pool import NullPool
+from core.config import get_settings  # the editions' own connection, never a fallback login
 
 # Set test environment
 os.environ["ENVIRONMENT"] = "test"
@@ -49,7 +50,7 @@ os.environ["EDITION"] = "community"
 def test_engine():
     """Create test database engine."""
     # Use the production database for integration tests (will rollback changes)
-    database_url = os.environ.get("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet")
+    database_url = str(get_settings().DATABASE_URL)
     require_database(database_url)
 
     engine = create_async_engine(

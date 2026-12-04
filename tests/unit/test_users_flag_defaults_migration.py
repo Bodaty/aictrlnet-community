@@ -42,7 +42,15 @@ CREATE POLICY admin_bypass_users ON users FOR ALL
 """
 
 
-def _conn(dbname, user="postgres", password="postgres"):
+def _owner():
+    """The tables' owner, as the stack configures it (POSTGRES_MIGRATION_USER): creating a database
+    needs it. No fallback login: a stack without it fails here, loudly."""
+    return os.environ["POSTGRES_MIGRATION_USER"], os.environ["POSTGRES_MIGRATION_PASSWORD"]
+
+
+def _conn(dbname, user=None, password=None):
+    if user is None:
+        user, password = _owner()
     conn = psycopg2.connect(
         host=os.environ.get("POSTGRES_SERVER", "postgres"), port=int(os.environ.get("POSTGRES_PORT", "5432")),
         user=user, password=password, dbname=dbname)
@@ -55,6 +63,10 @@ def _alembic(db_name, *args):
     env["SQLALCHEMY_DATABASE_URI"] = (
         f"postgresql+asyncpg://{ROLE}:{ROLE_PASSWORD}@{os.environ.get('POSTGRES_SERVER', 'postgres')}"
         f":{os.environ.get('POSTGRES_PORT', '5432')}/{db_name}")
+    # alembic prefers the owner connection (core.config.owner_migration_url), which the container
+    # points at the stack's own database: point it at the throwaway one too, or this would
+    # migrate (and downgrade) the real database.
+    env["MIGRATION_SQLALCHEMY_DATABASE_URI"] = env["SQLALCHEMY_DATABASE_URI"]
     return subprocess.run(["alembic", *args], cwd=COMMUNITY_DIR, env=env, capture_output=True, text=True)
 
 

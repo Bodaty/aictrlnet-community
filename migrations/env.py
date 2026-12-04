@@ -56,7 +56,11 @@ settings = get_settings()
 
 # Set SQLAlchemy URL from settings or environment variable
 # SQLALCHEMY_DATABASE_URI bypasses Pydantic validation (needed for Cloud SQL Unix sockets)
-database_url = os.getenv("SQLALCHEMY_DATABASE_URI")
+# Migrations run as the tables' owner (MIGRATION_DATABASE_URL); the app connects as a role that owns
+# none, so row-level security applies to it. Without an owner connection configured, as before.
+database_url = settings.owner_migration_url()
+if not database_url:
+    database_url = os.getenv("SQLALCHEMY_DATABASE_URI")
 if not database_url:
     database_url = str(settings.DATABASE_URL)
 config.set_main_option("sqlalchemy.url", database_url)

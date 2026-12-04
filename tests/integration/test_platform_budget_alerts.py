@@ -14,6 +14,7 @@ import pytest_asyncio
 from sqlalchemy import text
 
 from smoke_common.db_probe import require_database  # <repo>/tests is on sys.path via ../conftest.py
+from core.config import get_settings  # the editions' own connection, never a fallback login
 
 pytestmark = pytest.mark.asyncio
 
@@ -54,7 +55,7 @@ async def people():
     """A user in each of two fresh tenants."""
     import os
 
-    require_database(os.environ.get("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet"))
+    require_database(str(get_settings().DATABASE_URL))
     suffix = uuid.uuid4().hex[:8]
     a, b = {"id": str(uuid.uuid4()), "tenant_id": f"test-budget-a-{suffix}"}, \
         {"id": str(uuid.uuid4()), "tenant_id": f"test-budget-b-{suffix}"}

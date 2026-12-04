@@ -2,7 +2,6 @@
 editions/business/tests/conftest.py:64-104 on 2026-09-10; that tree had none).
 NullPool keeps this safe across pytest-asyncio's per-test event loops."""
 import asyncio
-import os
 from typing import AsyncGenerator
 import pytest
 import pytest_asyncio
@@ -13,10 +12,9 @@ from smoke_common.db_probe import require_database  # <repo>/tests is on sys.pat
 
 @pytest.fixture(scope="session")
 def test_engine():
-    database_url = os.environ.get(
-        "DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet",
-    )
+    from core.config import get_settings
+
+    database_url = str(get_settings().DATABASE_URL)
     require_database(database_url)
     engine = create_async_engine(database_url, echo=False, poolclass=NullPool)
     yield engine

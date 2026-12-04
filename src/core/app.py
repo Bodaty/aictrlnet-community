@@ -50,6 +50,10 @@ class AICtrlNetApp:
             assert_scripted_mode_allowed(self.settings)  # scripted model answers: local gates only
             from llm.tier_resolver import log_startup_tier_map
             await log_startup_tier_map()  # [tier-map]: which model answers each tier here
+            # [db-role]: CRITICAL when the app's database role can get past row-level security
+            # (refuses to start under AICTRLNET_REQUIRE_RLS_ROLE=true).
+            from core.db_role_check import check_app_db_role
+            await check_app_db_role()
 
             # Initialize database
             await init_db()

@@ -319,8 +319,11 @@ async def list_workflows(
     2026-08-19: a `default-tenant` caller received all 40 workflows across two
     tenants.
 
-    Superusers still see across tenants, matching `assert_tenant_access`, which
-    the admin tooling depends on.
+    The superuser branch skips this filter, but the session is still bound to the
+    caller's tenant (get_db) and row-level security holds, so a superuser sees
+    their own tenant's workflows. Ruled 3 Dec 2026: superuser requests get no
+    cross-tenant reach; a real admin need gets an explicit get_admin_db path
+    with an audit row (fix-queue: is_superuser cross-tenant branches).
     """
     attach_upgrade_hints(response, "workflows")
     query = select(WorkflowDefinition)

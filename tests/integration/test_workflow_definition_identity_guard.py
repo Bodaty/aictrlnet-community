@@ -27,6 +27,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from smoke_common.db_probe import require_database
+from smoke_common.db_session_defaults import as_system, as_tenant
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 for _p in (str(_REPO_ROOT / "editions" / "community" / "src"),):
@@ -36,10 +37,9 @@ for _p in (str(_REPO_ROOT / "editions" / "community" / "src"),):
 from models.community_complete import WorkflowDefinition  # noqa: E402
 from schemas.workflow import WorkflowUpdate  # noqa: E402
 from api.v1.endpoints.workflows import update_workflow  # noqa: E402
+from core.config import get_settings  # the editions' own connection, never a fallback login
 
-_DB_URL = os.environ.get(
-    "DATABASE_URL", "postgresql+asyncpg://postgres:postgres@postgres:5432/aictrlnet",
-)
+_DB_URL = str(get_settings().DATABASE_URL)
 _TENANT = "test-tenant-wf-identity"
 # Real users: a created workflow runs as its creator (run_as_user_id references users, 3443966f).
 _ADMIN = {"id": str(uuid.uuid4()), "tenant_id": _TENANT, "is_superuser": True}
@@ -61,30 +61,40 @@ async def db():
 
 @pytest_asyncio.fixture
 async def ids(db: AsyncSession):
+    # Setup and cleanup run in their own sessions: the tenant's rows as that tenant, the two users
+    # (which sit in the users table's own scope) as the system. The code under test uses `db`,
+    # bound to the caller's tenant as a request is.
+    maker = async_sessionmaker(db.bind, class_=AsyncSession, expire_on_commit=False)
+    as_tenant(db, _TENANT)
+
     async def _purge():
-        await db.execute(delete(WorkflowDefinition).where(WorkflowDefinition.tenant_id == _TENANT))
-        await db.execute(text("SET LOCAL app.is_admin = 'true'"))
-        await db.execute(text("DELETE FROM users WHERE id IN (:a, :s)"), {"a": _ADMIN["id"], "s": _STAFF["id"]})
-        await db.commit()
+        async with as_tenant(maker(), _TENANT) as setup:
+            await setup.execute(delete(WorkflowDefinition).where(WorkflowDefinition.tenant_id == _TENANT))
+            await setup.commit()
+        async with as_system(maker()) as setup:
+            await setup.execute(text("DELETE FROM users WHERE id IN (:a, :s)"),
+                                {"a": _ADMIN["id"], "s": _STAFF["id"]})
+            await setup.commit()
 
     await _purge()
-    await db.execute(text("SET LOCAL app.is_admin = 'true'"))
-    for user in (_ADMIN, _STAFF):
-        await db.execute(text(
-            "INSERT INTO users (id, email, username, hashed_password, is_active, is_superuser, tenant_id, "
-            "created_at, updated_at) VALUES (:id, :email, :id, 'x', true, :su, :t, now(), now())"),
-            {"id": user["id"], "email": f"{user['id']}@wf-identity.example.com", "su": user["is_superuser"],
-             "t": _TENANT})
-    await db.commit()
+    async with as_system(maker()) as setup:
+        for user in (_ADMIN, _STAFF):
+            await setup.execute(text(
+                "INSERT INTO users (id, email, username, hashed_password, is_active, is_superuser, tenant_id, "
+                "created_at, updated_at) VALUES (:id, :email, :id, 'x', true, :su, :t, now(), now())"),
+                {"id": user["id"], "email": f"{user['id']}@wf-identity.example.com",
+                 "su": user["is_superuser"], "t": _TENANT})
+        await setup.commit()
     phi, plain = str(uuid.uuid4()), str(uuid.uuid4())
-    db.add_all([
-        WorkflowDefinition(id=phi, name="phi-probe", tenant_id=_TENANT, active=True,
-                           definition={"phi": True, "metadata": {"templateId": "probe"},
-                                       "nodes": [], "edges": []}),
-        WorkflowDefinition(id=plain, name="plain-probe", tenant_id=_TENANT, active=True,
-                           definition={"nodes": [], "edges": []}),
-    ])
-    await db.commit()
+    async with as_tenant(maker(), _TENANT) as setup:
+        setup.add_all([
+            WorkflowDefinition(id=phi, name="phi-probe", tenant_id=_TENANT, active=True,
+                               definition={"phi": True, "metadata": {"templateId": "probe"},
+                                           "nodes": [], "edges": []}),
+            WorkflowDefinition(id=plain, name="plain-probe", tenant_id=_TENANT, active=True,
+                               definition={"nodes": [], "edges": []}),
+        ])
+        await setup.commit()
     yield {"phi": phi, "plain": plain}
     await _purge()
 

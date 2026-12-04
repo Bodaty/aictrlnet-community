@@ -19,6 +19,7 @@ for _root in _pathlib.Path(__file__).resolve().parents:  # tests/smoke_common, w
 else:
     _sys.path.append("/workspace/tests")
 
+from smoke_common.db_session_defaults import as_tenant  # noqa: E402
 from smoke_common.sweep_residue import create_sweep_owner, delete_owned_rows  # noqa: E402
 
 from core.services.credential_service import CredentialService  # noqa: E402
@@ -45,7 +46,8 @@ SECRET = {"api_key": "k-123", "base_url": "https://automation.invalid"}
 @pytest_asyncio.fixture
 async def owner(db):
     owner = await create_sweep_owner(db)
-    await db.execute(text("select set_config('app.current_tenant_id', :t, false)"), {"t": owner.tenant_id})
+    as_tenant(db, owner.tenant_id)  # bound to the caller's tenant for every transaction, as a request is
+    await db.rollback()
     try:
         yield owner
     finally:

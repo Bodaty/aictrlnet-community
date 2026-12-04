@@ -49,7 +49,8 @@ async def test_user(db: AsyncSession) -> User:
         full_name="Test User",
         hashed_password="test_hash_123",
         is_active=True,
-        edition="community"
+        edition="community",
+        tenant_id="default-tenant",  # the session's tenant: row-level security refuses a user with none
     )
     db.add(user)
     await db.commit()

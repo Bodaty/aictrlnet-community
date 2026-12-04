@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     @property
     def DATABASE_URL(self) -> PostgresDsn | str:
         """Construct database URL from components."""
+        # A process that must act as the tables' owner (a seed: it writes every tenant's rows)
+        # says so explicitly; the app itself never does. Only when an owner connection is set.
+        if os.getenv("AICTRLNET_DB_AS_OWNER") == "1" and (
+                os.getenv("MIGRATION_SQLALCHEMY_DATABASE_URI") or self.POSTGRES_MIGRATION_USER):
+            return self.MIGRATION_DATABASE_URL
         # Check for SQLALCHEMY_DATABASE_URI env var (for Cloud SQL Unix sockets)
         # This bypasses Pydantic validation which fails on Unix socket paths
         sqlalchemy_uri = os.getenv("SQLALCHEMY_DATABASE_URI")
@@ -95,6 +100,41 @@ class Settings(BaseSettings):
             path=self.POSTGRES_DB,
         )
     
+    # The owner's connection, for migrations and seeds only. The app connects as a role that owns no
+    # table, so row-level security applies to it; the tables' owner (or a superuser) creates and
+    # alters them. Unset, migrations use the app's own URL, as before.
+    POSTGRES_MIGRATION_USER: Optional[str] = Field(default=None)
+    POSTGRES_MIGRATION_PASSWORD: Optional[str] = Field(default=None)
+
+    @computed_field
+    @property
+    def MIGRATION_DATABASE_URL(self) -> str:
+        """The owner's URL for migrations and seeds: MIGRATION_SQLALCHEMY_DATABASE_URI (the Cloud SQL
+        socket form), else the app's components with POSTGRES_MIGRATION_USER, else DATABASE_URL."""
+        explicit = os.getenv("MIGRATION_SQLALCHEMY_DATABASE_URI")
+        if explicit:
+            return explicit
+        if self.POSTGRES_MIGRATION_USER:
+            return str(PostgresDsn.build(
+                scheme="postgresql+asyncpg",
+                username=self.POSTGRES_MIGRATION_USER,
+                password=self.POSTGRES_MIGRATION_PASSWORD or self.POSTGRES_PASSWORD,
+                host=self.POSTGRES_SERVER,
+                port=self.POSTGRES_PORT,
+                path=self.POSTGRES_DB,
+            ))
+        return str(self.DATABASE_URL)
+
+    def owner_migration_url(self) -> Optional[str]:
+        """The owner's URL when one is configured, else None: alembic then uses the app's URL as it
+        always did (SQLALCHEMY_DATABASE_URI, else DATABASE_URL). The three editions' env.py call this."""
+        explicit = os.getenv("MIGRATION_SQLALCHEMY_DATABASE_URI")
+        if explicit:
+            return explicit
+        if self.POSTGRES_MIGRATION_USER:
+            return self.MIGRATION_DATABASE_URL
+        return None
+
     # Redis (for caching)
     REDIS_HOST: str = Field(default="localhost")
     REDIS_PORT: int = Field(default=6379)
