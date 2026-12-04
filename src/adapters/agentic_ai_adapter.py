@@ -12,6 +12,7 @@ from .models import (
     AdapterConfig, AdapterCapability, AdapterRequest,
     AdapterResponse, AdapterStatus
 )
+from core.error_refs import log_failure
 # These would be imported in a full implementation
 # For now, we'll handle licensing at the adapter level
 # from core.database import get_db
@@ -85,7 +86,7 @@ class AgenticAIAdapter(BaseAdapter):
             )
             
         except Exception as e:
-            logger.error(f"Error in {self.config.name} adapter: {str(e)}")
+            log_failure(logger, f"{self.config.name} adapter", e)
             duration_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
             
             return AdapterResponse(

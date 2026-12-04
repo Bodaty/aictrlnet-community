@@ -8,6 +8,7 @@ from sqlalchemy import select
 from .server_adapter import MCPServerAdapter
 from core.mcp_access import can_use, readable, usable
 from models import MCPServer, MCPServerCapability
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ class MCPDispatcher:
         try:
             return await adapter.process_task(task)
         except Exception as e:
-            logger.error(f"Task processing failed: {str(e)}")
+            log_failure(logger, "Task processing", e)
             return {"success": False, "error": str(e), "server_name": server_row.name}
         finally:
             await adapter.close()

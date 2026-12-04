@@ -5,6 +5,7 @@ import json
 from typing import Any, Dict, List
 
 from nodes.base_node import BaseNode
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ class TransformNode(BaseNode):
                 
                 output_data[field] = rendered
             except Exception as e:
-                logger.error(f"Template rendering failed for {field}: {str(e)}")
+                log_failure(logger, f"Template rendering failed for {field}", e)
                 output_data[field] = template
         
         return output_data
@@ -152,7 +153,7 @@ class TransformNode(BaseNode):
                     output_data[output_field] = result
                     
             except Exception as e:
-                logger.error(f"Aggregation failed for {output_field}: {str(e)}")
+                log_failure(logger, f"Aggregation failed for {output_field}", e)
         
         return output_data
     

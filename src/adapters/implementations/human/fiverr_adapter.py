@@ -14,6 +14,7 @@ from adapters.models import (
     AdapterConfig, AdapterCategory, AdapterStatus
 )
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ class FiverrAdapter(BaseAdapter):
             response.raise_for_status()
             logger.info("Fiverr adapter initialized successfully")
         except Exception as e:
-            logger.error(f"Failed to initialize Fiverr adapter: {str(e)}")
+            log_failure(logger, "initialize Fiverr adapter", e)
             raise
     
     async def shutdown(self) -> None:
@@ -297,7 +298,7 @@ class FiverrAdapter(BaseAdapter):
                 "timestamp": datetime.utcnow().isoformat()
             })
             
-            logger.error(f"Error executing Fiverr request: {str(e)}")
+            log_failure(logger, "executing Fiverr request", e)
             raise
     
     async def _execute_request(self, request: AdapterRequest) -> AdapterResponse:

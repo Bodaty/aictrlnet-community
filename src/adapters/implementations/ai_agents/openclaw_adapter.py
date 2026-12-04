@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from adapters.agentic_ai_adapter import AgenticAIAdapter
 from adapters.models import AdapterCapability, AdapterCategory, AdapterConfig, Edition
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ class OpenClawAdapter(AgenticAIAdapter):
                 response = await self._http_client.get("/health")
                 agent_data["gateway_status"] = "connected" if response.status_code < 400 else "unreachable"
             except Exception as exc:
-                logger.warning(f"OpenClaw gateway health check failed: {exc}")
+                log_failure(logger, "OpenClaw gateway health check", exc, logging.WARNING)
                 agent_data["gateway_status"] = "unreachable"
 
         return agent_data

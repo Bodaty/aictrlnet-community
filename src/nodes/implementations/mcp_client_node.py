@@ -12,6 +12,7 @@ from adapters.implementations.ai.mcp_client_adapter import (
 )
 from core.ssrf import validate_outbound_url
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -106,8 +107,8 @@ class MCPClientNode(BaseNode):
             if callable(disconnect):
                 try:
                     await disconnect()
-                except Exception:  # noqa: BLE001 - teardown must not mask the result
-                    logger.debug("MCP client node: disconnect failed", exc_info=True)
+                except Exception as exc:  # noqa: BLE001 - teardown must not mask the result
+                    log_failure(logger, "MCP client node: disconnect", exc, logging.DEBUG)
 
     def validate_config(self) -> bool:
         """Validate node configuration."""

@@ -19,6 +19,7 @@ from .base import (
     HealthCheckResult
 )
 from .registry import register_adapter
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ class N8nAdapter(BasePlatformAdapter):
                 return workflows
                 
         except Exception as e:
-            self.logger.error(f"Failed to list workflows: {e}")
+            log_failure(self.logger, "Failed to list workflows", e)
             return []
     
     async def get_workflow_info(
@@ -203,7 +204,7 @@ class N8nAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            self.logger.error(f"Failed to get workflow info: {e}")
+            log_failure(self.logger, "Failed to get workflow info", e)
             return None
     
     async def execute_workflow(
@@ -340,7 +341,7 @@ class N8nAdapter(BasePlatformAdapter):
                 return response.status_code in [200, 204]
                 
         except Exception as e:
-            self.logger.error(f"Failed to cancel execution: {e}")
+            log_failure(self.logger, "Failed to cancel execution", e)
             return False
     
     async def health_check(
@@ -458,7 +459,7 @@ class N8nAdapter(BasePlatformAdapter):
                 return workflows[start:end]
                 
         except Exception as e:
-            self.logger.error(f"Failed to list workflows: {e}")
+            log_failure(self.logger, "Failed to list workflows", e)
             return []
     
     async def get_workflow(
@@ -503,7 +504,7 @@ class N8nAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            self.logger.error(f"Failed to get workflow: {e}")
+            log_failure(self.logger, "Failed to get workflow", e)
             return None
     
     async def get_workflow_count(

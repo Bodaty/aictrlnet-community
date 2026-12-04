@@ -34,6 +34,7 @@ from adapters.tool_calling import (
     normalize_tool_call,
 )
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -146,7 +147,7 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
             count = len(data.get("data", []))
             logger.info(f"vLLM adapter initialized at {self.base_url} ({count} model(s) served)")
         except Exception as e:
-            logger.warning(f"Failed to reach vLLM server at {self.base_url}: {e}")
+            log_failure(logger, "reach vLLM server", e, logging.WARNING)
 
     async def shutdown(self) -> None:
         if self.client:
@@ -181,7 +182,7 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
                 })
             return models
         except Exception as e:
-            logger.warning(f"Failed to list vLLM models: {e}")
+            log_failure(logger, "list vLLM models", e, logging.WARNING)
             return []
 
     def get_capabilities(self) -> List[AdapterCapability]:

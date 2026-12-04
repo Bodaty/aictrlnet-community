@@ -21,6 +21,7 @@ from schemas import (
     WebhookTestResponse, WebhookDeliveryListResponse,
     WebhookDeliveryResponse
 )
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +460,7 @@ class WebhookService:
             webhook.consecutive_failures += 1
             webhook.total_failures += 1
             webhook.last_failure_at = datetime.utcnow()
-            logger.error(f"Webhook delivery error: {e}", exc_info=True)
+            log_failure(logger, "Webhook delivery error", e)
         
         # Save delivery log and update webhook
         self.db.add(delivery)

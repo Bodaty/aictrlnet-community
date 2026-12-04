@@ -17,6 +17,7 @@ from .models import (
 from events.event_bus import event_bus
 from control_plane.services import control_plane_service
 from control_plane.models import ComponentType, ComponentHeartbeat
+from core.error_refs import log_failure
 
 
 
@@ -265,7 +266,7 @@ class BaseAdapter(ABC):
             
         except Exception as e:
             self.status = AdapterStatus.ERROR
-            logger.error(f"Failed to start adapter {self.config.name}: {str(e)}")
+            log_failure(logger, f"start adapter {self.config.name}", e)
             raise
     
     async def stop(self) -> None:
@@ -303,7 +304,7 @@ class BaseAdapter(ABC):
             logger.info(f"Adapter {self.config.name} stopped successfully")
             
         except Exception as e:
-            logger.error(f"Error stopping adapter {self.config.name}: {str(e)}")
+            log_failure(logger, f"stopping adapter {self.config.name}", e)
     
     async def handle_request(self, request: AdapterRequest) -> AdapterResponse:
         """Handle a request with rate limiting, metrics, and error handling."""
@@ -377,7 +378,7 @@ class BaseAdapter(ABC):
         try:
             capability = next((c for c in self.get_capabilities() if c.name == request.capability), None)
         except Exception as e:  # an adapter whose capability list can't be built: don't retry
-            logger.debug(f"{self.config.name}: capabilities unavailable for the retry decision: {e}")
+            log_failure(logger, f"{self.config.name}: capabilities unavailable for the retry decision", e, logging.DEBUG)
             capability = None
         attempts = max(1, self.config.max_retries) if capability is not None and capability.idempotent else 1
         if request.max_attempts is not None:
@@ -496,7 +497,7 @@ class BaseAdapter(ABC):
             }
             
         except Exception as e:
-            logger.error(f"Health check failed for {self.config.name}: {str(e)}")
+            log_failure(logger, f"Health check for {self.config.name}", e)
             return {
                 "status": "error",
                 "error": str(e)

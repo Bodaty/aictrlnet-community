@@ -15,6 +15,7 @@ from adapters.models import (
     AdapterConfig, AdapterCategory, AdapterStatus
 )
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ class UpworkAdapter(BaseAdapter):
             response = await self._make_request("GET", "/auth/v1/info.json")
             logger.info("Upwork adapter initialized successfully")
         except Exception as e:
-            logger.error(f"Failed to initialize Upwork adapter: {str(e)}")
+            log_failure(logger, "initialize Upwork adapter", e)
             raise
     
     async def shutdown(self) -> None:
@@ -304,7 +305,7 @@ class UpworkAdapter(BaseAdapter):
                 "timestamp": datetime.utcnow().isoformat()
             })
             
-            logger.error(f"Error executing Upwork request: {str(e)}")
+            log_failure(logger, "executing Upwork request", e)
             raise
     
     async def _execute_request(self, request: AdapterRequest) -> AdapterResponse:

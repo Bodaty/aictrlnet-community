@@ -28,6 +28,7 @@ from adapters.models import (
     AdapterRequest,
     AdapterResponse,
 )
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -274,7 +275,7 @@ class DeclarativeHTTPAdapter(BaseAdapter):
             )
         except Exception as e:
             duration_ms = (time.time() - start_time) * 1000
-            logger.error(f"DeclarativeHTTPAdapter error: {e}")
+            log_failure(logger, "DeclarativeHTTPAdapter", e)
             return AdapterResponse(
                 request_id=request.id,
                 capability=request.capability,

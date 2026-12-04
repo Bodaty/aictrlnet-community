@@ -10,6 +10,7 @@ from adapters.implementations.ai_agents.cascade_errors import cascade_failed_age
 from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ class SemanticKernelAdapter(AgenticAIAdapter):
             }
             
         except Exception as e:
-            logger.error(f"Failed to create Semantic Kernel agent: {e}")
+            log_failure(logger, "create Semantic Kernel agent", e)
             return {
                 "type": "error",
                 "error": str(e)
@@ -146,7 +147,7 @@ class SemanticKernelAdapter(AgenticAIAdapter):
                         "agent_type": "semantic_kernel"
                     }
                 except Exception as e:
-                    logger.error(f"Cascading Semantic Kernel execution failed: {e}")
+                    log_failure(logger, "Cascading Semantic Kernel execution", e)
                     return cascade_failed_run("Semantic Kernel", e, start_time)
         
         

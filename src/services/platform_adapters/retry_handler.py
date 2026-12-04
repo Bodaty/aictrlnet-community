@@ -8,6 +8,7 @@ import random
 
 from schemas.platform_integration import ExecutionStatus
 from .base import ExecutionResponse
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -142,13 +143,12 @@ class RetryHandler:
                 
                 if self.is_retryable_error(e) and attempt < self.config.max_attempts:
                     delay = self.calculate_delay(attempt)
-                    logger.warning(
-                        f"Retryable error on attempt {attempt}: {str(e)}. "
-                        f"Retrying in {delay:.2f} seconds..."
+                    log_failure(
+                        logger, f"Attempt {attempt} (retrying in {delay:.2f} seconds)", e, logging.WARNING
                     )
                     await asyncio.sleep(delay)
                 else:
-                    logger.error(f"Non-retryable error or max attempts reached: {str(e)}")
+                    log_failure(logger, "Non-retryable error or max attempts reached", e)
                     raise
         
         # If we get here, we've exhausted all retries

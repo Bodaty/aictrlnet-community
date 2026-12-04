@@ -14,6 +14,7 @@ from adapters.models import (
     AdapterConfig, AdapterCategory, AdapterStatus
 )
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -182,7 +183,7 @@ class TaskRabbitAdapter(BaseAdapter):
             )
             
         except Exception as e:
-            logger.error(f"TaskRabbit {capability} failed: {str(e)}")
+            log_failure(logger, f"TaskRabbit {capability}", e)
             await self._emit_event("taskrabbit_operation_failed", {
                 "capability": capability,
                 "error": str(e)
@@ -396,7 +397,7 @@ class TaskRabbitAdapter(BaseAdapter):
                 **data
             })
         except Exception as e:
-            logger.warning(f"Failed to emit event {event_type}: {e}")
+            log_failure(logger, f"emit event {event_type}", e, logging.WARNING)
     
     async def stream_execute(self, request: AdapterRequest) -> AsyncGenerator[AdapterResponse, None]:
         """Stream TaskRabbit operations (for long-running task monitoring)."""

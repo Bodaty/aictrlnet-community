@@ -27,6 +27,7 @@ from schemas.platform_integration import (
     WebhookDeliveryStatus
 )
 from services.platform_adapters import PlatformAdapterService
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -619,7 +620,7 @@ class PlatformWebhookService:
                 delivery_id = await self.delivery_queue.get()
                 await self.deliver_webhook(delivery_id)
             except Exception as e:
-                logger.error(f"Error processing webhook delivery: {e}")
+                log_failure(logger, "Error processing webhook delivery", e)
             
             await asyncio.sleep(1)  # Rate limiting
     

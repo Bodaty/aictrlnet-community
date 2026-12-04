@@ -8,6 +8,7 @@ from datetime import datetime
 from .base_adapter import BaseAdapter
 from .models import AdapterInfo, AdapterCategory, AdapterStatus, AdapterConfig
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ class AdapterRegistry:
                 return adapter
                 
             except Exception as e:
-                logger.error(f"Failed to create adapter {adapter_id}: {str(e)}")
+                log_failure(logger, f"create adapter {adapter_id}", e)
                 raise
     
     async def get_adapter(self, adapter_id: str) -> Optional[BaseAdapter]:
@@ -151,7 +152,7 @@ class AdapterRegistry:
             try:
                 await adapter.stop()
             except Exception as e:
-                logger.error(f"Error stopping adapter {adapter_id}: {str(e)}")
+                log_failure(logger, f"stopping adapter {adapter_id}", e)
             
             # Remove from registry
             del self._adapters[adapter_id]
@@ -197,7 +198,7 @@ class AdapterRegistry:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error(f"Error in health check loop: {str(e)}")
+                log_failure(logger, "health check loop", e)
     
     async def _perform_health_checks(self):
         """Perform health checks on all adapters."""
@@ -232,7 +233,7 @@ class AdapterRegistry:
                 )
                 
         except Exception as e:
-            logger.error(f"Health check failed for adapter {adapter_id}: {str(e)}")
+            log_failure(logger, f"Health check for adapter {adapter_id}", e)
     
     async def get_adapter_info(self, adapter_id: str) -> Optional[AdapterInfo]:
         """Get adapter information."""

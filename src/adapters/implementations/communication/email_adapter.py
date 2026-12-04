@@ -17,6 +17,7 @@ from adapters.models import (
     AdapterCapability, AdapterRequest, AdapterResponse,
     AdapterConfig, AdapterCategory
 )
+from core.staged_files import StagedFileRefused, read_staged_file
 from events.event_bus import event_bus
 
 
@@ -104,7 +105,7 @@ class EmailAdapter(BaseAdapter):
                     "from_email": {"type": "string", "description": "Override sender email"},
                     "from_name": {"type": "string", "description": "Override sender name"},
                     "reply_to": {"type": "string", "description": "Reply-to address"},
-                    "attachments": {"type": "array", "description": "File attachments"}
+                    "attachments": {"type": "array", "description": "File attachments: {filename, content, content_type, is_base64}, or {file_id, filename?, content_type?} for a file a step of this run generated (read from the run's own tenant)"}
                 },
                 required_parameters=["to", "subject", "body"],
                 async_supported=True,
@@ -183,6 +184,13 @@ class EmailAdapter(BaseAdapter):
             }
             if reply_to := params.get("reply_to"):
                 payload["reply_to"] = {"email": reply_to}
+            files = await self._resolve_attachments(params.get("attachments") or [],
+                                                    (request.context or {}).get("tenant_id"))
+            if files:
+                payload["attachments"] = [
+                    {"content": base64.b64encode(data).decode("ascii"), "filename": name,
+                     "type": ctype, "disposition": "attachment"}
+                    for name, ctype, data in files]
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
                     "https://api.sendgrid.com/v3/mail/send",
@@ -229,8 +237,10 @@ class EmailAdapter(BaseAdapter):
             cc_addresses = self._normalize_addresses(request.parameters.get("cc", []))
             bcc_addresses = self._normalize_addresses(request.parameters.get("bcc", []))
             
-            # Create message
-            msg = MIMEMultipart("alternative")
+            # Create message: text and HTML as alternatives, inside a mixed part when files are attached
+            attachments = request.parameters.get("attachments") or []
+            body = MIMEMultipart("alternative")
+            msg = MIMEMultipart("mixed") if attachments else body
             msg["Subject"] = request.parameters["subject"]
             msg["From"] = self._format_address(
                 request.parameters.get("from_email", self.default_from_email),
@@ -249,16 +259,23 @@ class EmailAdapter(BaseAdapter):
             body_html = request.parameters.get("body_html", body_text)
             
             # Add text part
-            msg.attach(MIMEText(body_text, "plain"))
+            body.attach(MIMEText(body_text, "plain"))
             
             # Add HTML part if different from text
             if body_html != body_text:
-                msg.attach(MIMEText(body_html, "html"))
+                body.attach(MIMEText(body_html, "html"))
             
             # Add attachments
-            if attachments := request.parameters.get("attachments", []):
-                for attachment in attachments:
-                    await self._add_attachment(msg, attachment)
+            if attachments:
+                msg.attach(body)
+                files = await self._resolve_attachments(attachments, (request.context or {}).get("tenant_id"))
+                for name, ctype, data in files:
+                    part = MIMEBase(*ctype.split("/", 1))
+                    part.set_payload(data)
+                    encoders.encode_base64(part)
+                    # A header parameter, encoded by the library: a quote or newline can't break out.
+                    part.add_header("Content-Disposition", "attachment", filename=name)
+                    msg.attach(part)
             
             # Send email
             all_recipients = to_addresses + cc_addresses + bcc_addresses
@@ -454,32 +471,35 @@ class EmailAdapter(BaseAdapter):
             result = result.replace(f"{{{{{key}}}}}", str(value))
         return result
     
-    async def _add_attachment(self, msg: MIMEMultipart, attachment: Dict[str, Any]):
-        """Add an attachment to the email."""
-        filename = attachment.get("filename", "attachment")
-        content = attachment.get("content")
-        content_type = attachment.get("content_type", "application/octet-stream")
-        
-        if not content:
-            return
-        
-        # Create attachment
-        part = MIMEBase(*content_type.split("/", 1))
-        
-        # Handle base64 encoded content
-        if attachment.get("is_base64", False):
-            part.set_payload(base64.b64decode(content))
-        else:
-            part.set_payload(content.encode() if isinstance(content, str) else content)
-        
-        encoders.encode_base64(part)
-        part.add_header(
-            "Content-Disposition",
-            f'attachment; filename="{filename}"'
-        )
-        
-        msg.attach(part)
-    
+    async def _resolve_attachments(self, attachments: List[Dict[str, Any]],
+                                   tenant_id: Optional[str]) -> List[tuple]:
+        """``(filename, content_type, bytes)`` for each attachment: inline content, or a file a step
+        of this run staged, named by ``file_id`` and read from the run's own tenant folder (never a
+        path the caller gives). A reference that can't be honoured fails the send."""
+        files = []
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                continue
+            name = str(attachment.get("filename") or "attachment").replace("\r", " ").replace("\n", " ")
+            ctype = str(attachment.get("content_type") or "application/octet-stream")
+            if "/" not in ctype:
+                ctype = "application/octet-stream"
+            if attachment.get("file_id"):
+                try:
+                    data = await asyncio.to_thread(read_staged_file, tenant_id, str(attachment["file_id"]))
+                except StagedFileRefused as refused:
+                    raise ValueError(f"attachment refused: {refused}") from None
+            else:
+                content = attachment.get("content")
+                if not content:
+                    continue
+                if attachment.get("is_base64", False):
+                    data = base64.b64decode(content)
+                else:
+                    data = content.encode() if isinstance(content, str) else content
+            files.append((name, ctype, data))
+        return files
+
     async def _perform_health_check(self) -> Dict[str, Any]:
         """Perform email adapter health check."""
         try:

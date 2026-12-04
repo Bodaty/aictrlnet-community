@@ -8,6 +8,7 @@ import inspect
 from .base_adapter import BaseAdapter
 from .models import AdapterConfig, AdapterCategory
 from .registry import adapter_registry
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -234,5 +235,5 @@ class AdapterFactory:
             return True
             
         except Exception as e:
-            logger.error(f"Config validation failed for {adapter_type}: {str(e)}")
+            log_failure(logger, f"Config validation for {adapter_type}", e)
             return False

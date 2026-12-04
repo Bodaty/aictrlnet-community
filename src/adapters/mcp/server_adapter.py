@@ -14,6 +14,7 @@ from models import MCPServer, MCPServerCapability
 from core.database import get_session_maker
 from core.exceptions import AdapterError
 import logging
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ class MCPServerAdapter:
         except httpx.HTTPError as e:
             if type(e).__name__ == "SSRFProtectionError":
                 raise
-            logger.error(f"Failed to fetch server info: {str(e)}")
+            log_failure(logger, "fetch server info", e)
             # Return basic info if endpoint doesn't exist
             return {
                 "protocol_version": "1.0",
@@ -127,7 +128,7 @@ class MCPServerAdapter:
             else:
                 raise ValueError(f"Unsupported MCP API type: {api_type}")
         except Exception as e:
-            logger.error(f"Failed to process task: {str(e)}")
+            log_failure(logger, "process task", e)
             raise AdapterError(f"Task processing failed: {str(e)}")
     
     async def _handle_message_completion(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -172,7 +173,7 @@ class MCPServerAdapter:
                 }
             }
         except httpx.HTTPError as e:
-            logger.error(f"MCP message request failed: {str(e)}")
+            log_failure(logger, "MCP message request", e)
             return {
                 "success": False,
                 "error": str(e),
@@ -219,7 +220,7 @@ class MCPServerAdapter:
                 }
             }
         except httpx.HTTPError as e:
-            logger.error(f"MCP embedding request failed: {str(e)}")
+            log_failure(logger, "MCP embedding request", e)
             return {
                 "success": False,
                 "error": str(e),
@@ -264,7 +265,7 @@ class MCPServerAdapter:
                 }
             }
         except httpx.HTTPError as e:
-            logger.error(f"MCP tool execution failed: {str(e)}")
+            log_failure(logger, "MCP tool execution", e)
             return {
                 "success": False,
                 "error": str(e),

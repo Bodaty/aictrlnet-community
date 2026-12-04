@@ -29,6 +29,7 @@ from core.phi_egress import (
     phi_allowed_providers,
     phi_mode_on,
 )
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -541,7 +542,7 @@ class AIProcessNode(BaseNode):
 
             return None
         except Exception as e:
-            logger.debug(f"Org adapter resolution failed (using system default): {e}")
+            log_failure(logger, "Org adapter resolution failed (using system default)", e, logging.DEBUG)
             return None
 
     async def _load_org_llm_settings(self, tenant_id: Optional[str]):
@@ -557,7 +558,7 @@ class AIProcessNode(BaseNode):
                     bind_session_tenant(db, tenant_id)
                 self._org_llm_settings_cache = await get_org_llm_settings(tenant_id, db)
         except Exception as e:
-            logger.debug(f"Org LLM settings unavailable for default-model resolution: {e}")
+            log_failure(logger, "Org LLM settings unavailable for default-model resolution", e, logging.DEBUG)
             self._org_llm_settings_cache = None
         return self._org_llm_settings_cache
 
@@ -641,7 +642,7 @@ class AIProcessNode(BaseNode):
                 return system_adapter
             return adapter_id
         except Exception as e:
-            logger.debug(f"Trial restriction check skipped: {e}")
+            log_failure(logger, "Trial restriction check skipped", e, logging.DEBUG)
             return adapter_id
 
     async def _check_llm_limits(self, tenant_id: Optional[str]) -> None:
@@ -697,7 +698,7 @@ class AIProcessNode(BaseNode):
             raise  # Re-raise limit exceeded
         except Exception as e:
             AI_LIMIT_CHECK_FAILED.inc()
-            logger.warning("AI call limit not checked for tenant %s, call allowed: %s", tenant_id, e)
+            log_failure(logger, f"AI call limit check for tenant {tenant_id} (call allowed)", e, logging.WARNING)
 
     async def _track_llm_call(
         self, adapter_id: str, ai_task: str, output_data: Dict[str, Any],
@@ -727,7 +728,7 @@ class AIProcessNode(BaseNode):
                 if total_tokens:
                     await metering.track_usage(tenant_id, f"llm_tokens_{adapter_id}", total_tokens)
         except Exception as e:
-            logger.warning("AI step usage counters not updated for tenant %s: %s", tenant_id, e)
+            log_failure(logger, f"AI step usage counters update for tenant {tenant_id}", e, logging.WARNING)
 
     async def _record_ai_usage(
         self,
@@ -784,8 +785,7 @@ class AIProcessNode(BaseNode):
                 await db.commit()
         except Exception as e:
             AI_USAGE_WRITE_FAILED.inc()
-            logger.warning("AI usage row not written for tenant %s, step %s: %s",
-                           tenant_id, self.config.id, e)
+            log_failure(logger, f"AI usage row write for tenant {tenant_id}, step {self.config.id}", e, logging.WARNING)
 
     def _meter_adapter_calls(self, adapter: Any, adapter_id: str, tenant_id: Optional[str] = None,
                              paid_by: str = "platform") -> None:
@@ -902,8 +902,7 @@ class AIProcessNode(BaseNode):
             pass  # Community edition — no AI audit logging
         except Exception as e:
             AI_USAGE_WRITE_FAILED.inc()
-            logger.warning("AI audit row not written for tenant %s, step %s: %s",
-                           tenant_id, self.config.id, e)
+            log_failure(logger, f"AI audit row write for tenant {tenant_id}, step {self.config.id}", e, logging.WARNING)
 
     async def _auto_select_adapter(self, ai_task: str) -> str:
         """Auto-select adapter using the system default LLM provider.
@@ -1039,7 +1038,7 @@ class AIProcessNode(BaseNode):
                     raise
                 logger.warning(
                     f"Adapter capability '{capability}' failed "
-                    f"({type(primary_error).__name__}: {primary_error}); retrying as chat"
+                    f"({type(primary_error).__name__}); retrying as chat"
                 )
 
         # Fallback: retry as the chat-style capability this adapter registers
@@ -1092,7 +1091,7 @@ class AIProcessNode(BaseNode):
                 result = await db.execute(stmt.limit(1))
                 return result.unique().scalars().first()
         except Exception as e:
-            logger.debug(f"Agent lookup failed for node {self.config.id}: {e}")
+            log_failure(logger, f"Agent lookup failed for node {self.config.id}", e, logging.DEBUG)
             return None
 
     async def _agent_route(self, tenant_id: Optional[str]):
@@ -1188,7 +1187,7 @@ class AIProcessNode(BaseNode):
                 {"precomputed_numbers": numbers_blob},
             )
         except Exception as exc:
-            logger.warning("Narrative guardrail render failed: %s", exc)
+            log_failure(logger, "Narrative guardrail render", exc, logging.WARNING)
             return prompt
         if not guardrail:
             return prompt
@@ -1220,7 +1219,7 @@ class AIProcessNode(BaseNode):
             from llm.tier_resolver import ModelTier, get_system_default_for_tier
             upgraded = get_system_default_for_tier(ModelTier.QUALITY)
         except Exception as exc:
-            logger.warning("Tier-resolver lookup failed; using default: %s", exc)
+            log_failure(logger, "Tier-resolver lookup (using default)", exc, logging.WARNING)
             return
         if not upgraded:
             return

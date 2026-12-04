@@ -10,6 +10,7 @@ from adapters.implementations.ai_agents.cascade_errors import cascade_failed_age
 from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +164,7 @@ class CrewAIAdapter(AgenticAIAdapter):
             }
             
         except Exception as e:
-            logger.error(f"Failed to create CrewAI agent: {e}")
+            log_failure(logger, "create CrewAI agent", e)
             return {
                 "type": "error",
                 "error": str(e)
@@ -207,7 +208,7 @@ class CrewAIAdapter(AgenticAIAdapter):
                         "agent_type": "crewai"
                     }
                 except Exception as e:
-                    logger.error(f"Cascading CrewAI execution failed: {e}")
+                    log_failure(logger, "Cascading CrewAI execution", e)
                     return cascade_failed_run("CrewAI", e, start_time)
         
         

@@ -20,6 +20,7 @@ from adapters.tool_calling import (
     normalize_tool_call,
 )
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -119,7 +120,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
             models = response.json()
             logger.info(f"Ollama adapter initialized. Available models: {len(models.get('models', []))}")
         except Exception as e:
-            logger.warning(f"Failed to connect to Ollama: {str(e)}")
+            log_failure(logger, "connect to Ollama", e, logging.WARNING)
         
         logger.info("Ollama adapter initialized successfully")
     
@@ -157,7 +158,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                         logger.info(f"Discovered {len(models)} Ollama models")
                         return models
             except Exception as e:
-                logger.debug(f"Could not connect to Ollama: {e}")
+                log_failure(logger, "connect to Ollama", e, logging.DEBUG)
         
         # Return common Ollama models as fallback
         return [

@@ -10,6 +10,7 @@ from ..base_node import BaseNode
 from ..models import NodeConfig
 from events.event_bus import event_bus
 from core.cache import get_cache
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ class MCPServerNode(BaseNode):
             )
             
         except Exception as e:
-            logger.error(f"Failed to initialize MCP Server Node: {str(e)}")
+            log_failure(logger, "Failed to initialize MCP Server Node", e)
             raise
     
     async def execute(self, input_data: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
@@ -362,6 +363,6 @@ class MCPServerNode(BaseNode):
                 logger.info(f"MCP Server Node cleaned up endpoint: {self.endpoint_id}")
                 
             except Exception as e:
-                logger.error(f"Error during MCP Server Node cleanup: {str(e)}")
+                log_failure(logger, "Error during MCP Server Node cleanup", e)
         
         self._active = False

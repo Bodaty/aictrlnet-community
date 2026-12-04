@@ -20,6 +20,7 @@ from .base import (
     HealthCheckResult
 )
 from .registry import register_adapter
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 return False, f"Unsupported auth method: {auth_method}"
                 
         except Exception as e:
-            logger.error(f"Credential validation error: {e}")
+            log_failure(logger, "Credential validation error", e)
             return False, str(e)
     
     async def list_workflows(
@@ -200,7 +201,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 return workflows
                 
         except Exception as e:
-            logger.error(f"Error listing flows: {e}")
+            log_failure(logger, "Error listing flows", e)
             return []
     
     async def get_workflow_info(
@@ -255,7 +256,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            logger.error(f"Error getting flow info: {e}")
+            log_failure(logger, "Error getting flow info", e)
             return None
     
     async def execute_workflow(
@@ -381,7 +382,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 completed_at=datetime.utcnow()
             )
         except Exception as e:
-            logger.error(f"Power Automate execution error: {e}")
+            log_failure(logger, "Power Automate execution error", e)
             return ExecutionResponse(
                 execution_id=f"pa-error-{datetime.utcnow().timestamp()}",
                 status=ExecutionStatus.FAILED,
@@ -448,7 +449,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            logger.error(f"Error getting execution status: {e}")
+            log_failure(logger, "Error getting execution status", e)
             return None
     
     async def cancel_execution(
@@ -481,7 +482,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 return response.status_code in [200, 202]
                 
         except Exception as e:
-            logger.error(f"Error cancelling execution: {e}")
+            log_failure(logger, "Error cancelling execution", e)
             return False
     
     async def health_check(
@@ -553,7 +554,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 return None
                 
         except Exception as e:
-            logger.error(f"Error getting default environment: {e}")
+            log_failure(logger, "Error getting default environment", e)
             return None
     
     def _extract_trigger_type(self, properties: Dict[str, Any]) -> str:
@@ -639,7 +640,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                     return 0
                     
         except Exception as e:
-            logger.error(f"Error getting workflow count: {e}")
+            log_failure(logger, "Error getting workflow count", e)
             return 0
     
     async def test_workflow(

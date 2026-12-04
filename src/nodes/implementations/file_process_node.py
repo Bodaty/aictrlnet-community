@@ -16,6 +16,7 @@ from ..base_node import BaseNode
 from ..models import NodeConfig, NodeExecutionResult, NodeStatus
 from core.config import get_settings
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,7 @@ class FileProcessNode(BaseNode):
             }
 
         except Exception as e:
-            logger.error(f"FileProcessNode {self.config.id} failed: {e}")
+            log_failure(logger, f"FileProcessNode {self.config.id}", e)
             raise
 
     @staticmethod

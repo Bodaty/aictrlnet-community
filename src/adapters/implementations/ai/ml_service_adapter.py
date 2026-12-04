@@ -15,6 +15,7 @@ from adapters.models import (
     AdapterResponse as AdapterResult,
     AdapterCategory
 )
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ class MLServiceAdapter(BaseAdapter):
             else:
                 raise ConnectionError(f"ML Service returned status {response.status_code}")
         except Exception as e:
-            logger.error(f"Failed to initialize ML Service Adapter: {e}")
+            log_failure(logger, "initialize ML Service Adapter", e)
             raise
     
     async def execute(self, task: Dict[str, Any]) -> AdapterResult:
@@ -129,7 +130,7 @@ class MLServiceAdapter(BaseAdapter):
             )
             
         except Exception as e:
-            logger.error(f"ML Service execution failed: {e}")
+            log_failure(logger, "ML Service execution", e)
             self.metrics.total_requests += 1
             self.metrics.failed_requests += 1
             

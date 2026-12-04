@@ -13,6 +13,7 @@ import httpx
 from ..base_node import BaseNode
 from ..models import NodeConfig, NodeExecutionResult, NodeStatus
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ class BrowserAutomationNode(BaseNode):
                 "Browser service is not running. Start it with: docker-compose up browser-service"
             )
         except Exception as e:
-            logger.error(f"BrowserAutomationNode {self.config.id} failed: {e}")
+            log_failure(logger, f"BrowserAutomationNode {self.config.id}", e)
             raise
 
     def _substitute_variables(

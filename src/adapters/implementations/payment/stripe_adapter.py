@@ -14,6 +14,7 @@ from adapters.models import (
     AdapterConfig, AdapterCategory
 )
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ class StripeAdapter(BaseAdapter):
             response.raise_for_status()
             logger.info("Stripe adapter initialized successfully")
         except Exception as e:
-            logger.error(f"Failed to initialize Stripe adapter: {str(e)}")
+            log_failure(logger, "initialize Stripe adapter", e)
             raise
     
     async def shutdown(self) -> None:

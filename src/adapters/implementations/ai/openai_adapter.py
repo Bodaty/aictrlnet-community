@@ -17,6 +17,7 @@ from adapters.tool_calling import ToolCallingMixin, ToolCallingRequest, ToolCall
 from events.event_bus import event_bus
 from llm import model_prices
 from llm.tier_resolver import PROVIDER_DEFAULT_MODELS
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
             response.raise_for_status()
             logger.info("OpenAI adapter initialized successfully")
         except Exception as e:
-            logger.error(f"Failed to initialize OpenAI adapter: {str(e)}")
+            log_failure(logger, "initialize OpenAI adapter", e)
             raise
     
     async def shutdown(self) -> None:
@@ -149,7 +150,7 @@ class OpenAIAdapter(BaseAdapter, ToolCallingMixin):
                     })
                 return models
             except Exception as e:
-                logger.warning(f"Failed to fetch live models, using static list: {e}")
+                log_failure(logger, "fetch live models (using static list)", e, logging.WARNING)
                 # Fall back to static list
                 return await self.list_models()  # Will use discovery_only path
         

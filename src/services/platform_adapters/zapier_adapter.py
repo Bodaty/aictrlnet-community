@@ -20,6 +20,7 @@ from .base import (
     HealthCheckResult
 )
 from .registry import register_adapter
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class ZapierAdapter(BasePlatformAdapter):
                     return False, f"Authentication failed: {response.status_code}"
                     
         except Exception as e:
-            logger.error(f"Credential validation error: {e}")
+            log_failure(logger, "Credential validation error", e)
             return False, str(e)
     
     async def list_workflows(
@@ -151,7 +152,7 @@ class ZapierAdapter(BasePlatformAdapter):
                 return workflows
                 
         except Exception as e:
-            logger.error(f"Error listing Zaps: {e}")
+            log_failure(logger, "Error listing Zaps", e)
             return []
     
     async def get_workflow_info(
@@ -193,7 +194,7 @@ class ZapierAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            logger.error(f"Error getting Zap info: {e}")
+            log_failure(logger, "Error getting Zap info", e)
             return None
     
     async def execute_workflow(
@@ -282,7 +283,7 @@ class ZapierAdapter(BasePlatformAdapter):
                 completed_at=datetime.utcnow()
             )
         except Exception as e:
-            logger.error(f"Zapier execution error: {e}")
+            log_failure(logger, "Zapier execution error", e)
             return ExecutionResponse(
                 execution_id=f"zapier-error-{datetime.utcnow().timestamp()}",
                 status=ExecutionStatus.FAILED,
@@ -406,7 +407,7 @@ class ZapierAdapter(BasePlatformAdapter):
                     return 0
                     
         except Exception as e:
-            logger.error(f"Error getting workflow count: {e}")
+            log_failure(logger, "Error getting workflow count", e)
             return 0
     
     async def test_workflow(

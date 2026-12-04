@@ -365,6 +365,12 @@ class AICtrlNetApp:
             
             return response
     
+
+        # Outermost of all, added last: every HTTP response carries the security headers, CORS
+        # preflights and error responses included (middleware/security_headers.py).
+        from middleware.security_headers import SecurityHeadersMiddleware
+        self.app.add_middleware(SecurityHeadersMiddleware)
+
     def _add_routes(self):
         """Add routes to the application. Override in subclasses to add more."""
         # Root endpoint

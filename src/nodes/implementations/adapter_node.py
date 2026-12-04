@@ -5,6 +5,7 @@ import logging
 from typing import Any, Dict
 
 from nodes.base_node import AdapterCallError, BaseNode
+from core.error_refs import log_failure
 
 
 logger = logging.getLogger(__name__)
@@ -161,9 +162,8 @@ class AdapterNode(BaseNode):
                             # The fallback genuinely failed to send (e.g. SMTP error).
                             # Respect fail_on_error like the primary path — never crash a
                             # governed run silently; surface it or record it in the audit.
-                            logger.error(
-                                "Adapter node %s fallback %s failed: %s",
-                                self.config.id, fallback_adapter_id, fb_err,
+                            log_failure(
+                                logger, f"Adapter node {self.config.id} fallback {fallback_adapter_id}", fb_err
                             )
                             if self.config.parameters.get("fail_on_error", True):
                                 raise
@@ -193,7 +193,7 @@ class AdapterNode(BaseNode):
                     "would_send": adapter_params,
                 }
 
-            logger.error(f"Adapter call failed: {str(e)}")
+            log_failure(logger, "Adapter call", e)
             # Check if we should fail or continue
             if self.config.parameters.get("fail_on_error", True):
                 raise
@@ -235,9 +235,11 @@ class AdapterNode(BaseNode):
             except AdapterCallError as e:
                 if attempt > retries or e.error_code not in codes:
                     raise
-                logger.warning(
-                    "Adapter node %s: %s/%s failed with %s (attempt %d of %d), retrying in %.0fs",
-                    self.config.id, adapter_id, capability, e.error_code, attempt, retries + 1, delay,
+                log_failure(
+                    logger,
+                    f"Adapter node {self.config.id}: {adapter_id}/{capability} (error code {e.error_code}, "
+                    f"attempt {attempt} of {retries + 1}, retrying in {delay:.0f}s)",
+                    e, logging.WARNING,
                 )
                 await asyncio.sleep(delay)
                 delay *= 2

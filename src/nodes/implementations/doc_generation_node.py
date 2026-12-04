@@ -14,8 +14,9 @@ from typing import Any, Dict, List
 
 from ..base_node import BaseNode
 from ..models import NodeConfig, NodeExecutionResult, NodeStatus
-from core.config import get_settings
+from core.staged_files import staged_path
 from events.event_bus import event_bus
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,16 @@ class DocGenerationNode(BaseNode):
             filename = self.config.parameters.get("filename") or f"{title.replace(' ', '_')}.{output_format}"
 
             # Get data to render — from input or config
-            data = input_data.get("extracted", input_data.get("data", input_data))
+            data_from = self.config.parameters.get("data_from")
+            if data_from:
+                # Render only this part of the run's data (a dotted path), never the whole context
+                data = input_data
+                for part in str(data_from).split("."):
+                    data = data.get(part) if isinstance(data, dict) else None
+                if data is None:
+                    raise ValueError(f"docGeneration: nothing at data_from {data_from!r}")
+            else:
+                data = input_data.get("extracted", input_data.get("data", input_data))
             template = self.config.parameters.get("template")
 
             if output_format == "pdf":
@@ -58,8 +68,10 @@ class DocGenerationNode(BaseNode):
             file_id = uuid.uuid4()
             # Read at call time so PHI deployments stage onto the encrypted
             # volume; the startup guard enforces that it is not under /tmp.
-            staged_dir = get_settings().STAGED_FILES_DIR
-            storage_path = os.path.join(staged_dir, str(file_id))
+            # A run with a tenant stages into that tenant's folder, so a later
+            # step can hand the file on by its id (core.staged_files).
+            storage_path = staged_path((context or {}).get("tenant_id"), str(file_id))
+            staged_dir = os.path.dirname(storage_path)
 
             def _write_staged():
                 os.makedirs(staged_dir, exist_ok=True)
@@ -91,7 +103,7 @@ class DocGenerationNode(BaseNode):
             }
 
         except Exception as e:
-            logger.error(f"DocGenerationNode {self.config.id} failed: {e}")
+            log_failure(logger, f"DocGenerationNode {self.config.id}", e)
             raise
 
     def _generate_pdf(self, title: str, data: Any, template: Any = None) -> tuple:
@@ -109,8 +121,8 @@ class DocGenerationNode(BaseNode):
         styles = getSampleStyleSheet()
         elements = []
 
-        # Title
-        elements.append(Paragraph(title, styles["Title"]))
+        # Title (escaped: reportlab reads Paragraph text as markup, so a bare "&" or "<" breaks it)
+        elements.append(Paragraph(html_mod.escape(str(title)), styles["Title"]))
         elements.append(Spacer(1, 12))
 
         # Render data
@@ -127,10 +139,11 @@ class DocGenerationNode(BaseNode):
                         elements.extend(self._pdf_table(sheet_data["headers"], sheet_data["rows"], styles))
                     elements.append(Spacer(1, 12))
             elif "full_text" in data:
-                # PDF text extraction result
-                for line in data["full_text"].split("\n"):
+                # Plain text: each line escaped; a line in capitals is a section heading
+                for line in str(data["full_text"]).split("\n"):
                     if line.strip():
-                        elements.append(Paragraph(line, styles["Normal"]))
+                        heading = line.strip().isupper() and len(line.strip()) < 120
+                        elements.append(Paragraph(html_mod.escape(line), styles["Heading3" if heading else "Normal"]))
                         elements.append(Spacer(1, 4))
             else:
                 # Generic dict

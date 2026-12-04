@@ -10,6 +10,7 @@ from adapters.implementations.ai_agents.cascade_errors import cascade_failed_age
 from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ class AutoGenAdapter(AgenticAIAdapter):
             }
             
         except Exception as e:
-            logger.error(f"Failed to create AutoGen agent: {e}")
+            log_failure(logger, "create AutoGen agent", e)
             return {
                 "type": "error",
                 "error": str(e)
@@ -208,7 +209,7 @@ class AutoGenAdapter(AgenticAIAdapter):
                         "agent_type": "autogen"
                     }
                 except Exception as e:
-                    logger.error(f"Cascading AutoGen execution failed: {e}")
+                    log_failure(logger, "Cascading AutoGen execution", e)
                     return cascade_failed_run("AutoGen", e, start_time)
         
         

@@ -19,6 +19,7 @@ from .base import (
     HealthCheckResult
 )
 from .registry import register_adapter
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ class IFTTTAdapter(BasePlatformAdapter):
             return False, "Either service_key or webhook_key is required"
                     
         except Exception as e:
-            logger.error(f"Credential validation error: {e}")
+            log_failure(logger, "Credential validation error", e)
             return False, str(e)
     
     async def list_workflows(
@@ -210,7 +211,7 @@ class IFTTTAdapter(BasePlatformAdapter):
                 return workflows
                 
         except Exception as e:
-            logger.error(f"Error listing applets: {e}")
+            log_failure(logger, "Error listing applets", e)
             return []
     
     async def get_workflow_info(
@@ -276,7 +277,7 @@ class IFTTTAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            logger.error(f"Error getting applet info: {e}")
+            log_failure(logger, "Error getting applet info", e)
             return None
     
     async def execute_workflow(
@@ -364,7 +365,7 @@ class IFTTTAdapter(BasePlatformAdapter):
                 completed_at=datetime.utcnow()
             )
         except Exception as e:
-            logger.error(f"IFTTT execution error: {e}")
+            log_failure(logger, "IFTTT execution error", e)
             return ExecutionResponse(
                 execution_id=f"ifttt-error-{datetime.utcnow().timestamp()}",
                 status=ExecutionStatus.FAILED,
@@ -486,7 +487,7 @@ class IFTTTAdapter(BasePlatformAdapter):
                     return 0
                     
         except Exception as e:
-            logger.error(f"Error getting workflow count: {e}")
+            log_failure(logger, "Error getting workflow count", e)
             return 0
     
     async def test_workflow(

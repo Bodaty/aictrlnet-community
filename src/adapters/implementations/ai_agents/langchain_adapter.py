@@ -15,6 +15,7 @@ from adapters.implementations.ai_agents.cascade_errors import cascade_failed_age
 from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition, AdapterRequest
 from adapters.registry import adapter_registry
+from core.error_refs import log_failure
 
 # Try to import usage tracker
 try:
@@ -99,7 +100,7 @@ class LangChainAdapter(AgenticAIAdapter):
                             self._framework_service_available = True
                             logger.info("Framework Service is available for LangChain execution")
                 except Exception as e:
-                    logger.warning(f"Framework Service not available: {e}")
+                    log_failure(logger, "reach Framework Service", e, logging.WARNING)
             
             # Check if LangChain is available locally (fallback)
             if not self._framework_service_available:
@@ -115,7 +116,7 @@ class LangChainAdapter(AgenticAIAdapter):
                     self._langchain_available = False
                 
         except Exception as e:
-            logger.error(f"Failed to initialize LangChain adapter: {str(e)}")
+            log_failure(logger, "initialize LangChain adapter", e)
             raise
     
     async def shutdown(self) -> None:
@@ -175,7 +176,7 @@ class LangChainAdapter(AgenticAIAdapter):
             }
             
         except Exception as e:
-            logger.error(f"Error creating LangChain agent: {str(e)}")
+            log_failure(logger, "creating LangChain agent", e)
             return cascade_failed_agent("LangChain", e)
     
     async def execute_agent(self, agent: Any, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -255,7 +256,7 @@ class LangChainAdapter(AgenticAIAdapter):
                             "daily_limit": COMMUNITY_DAILY_LIMIT
                         }
                     except Exception as e:
-                        logger.error(f"Cascading LangChain execution failed: {e}")
+                        log_failure(logger, "Cascading LangChain execution", e)
                         return cascade_failed_run("LangChain", e, start_time)
                 
             
@@ -322,7 +323,7 @@ class LangChainAdapter(AgenticAIAdapter):
             }
             
         except Exception as e:
-            logger.error(f"Error executing LangChain agent: {str(e)}")
+            log_failure(logger, "executing LangChain agent", e)
             duration_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
             
             # Track error
@@ -375,7 +376,7 @@ class LangChainAdapter(AgenticAIAdapter):
             return {"error": "Invalid agent state"}
             
         except Exception as e:
-            logger.error(f"Error getting agent state: {str(e)}")
+            log_failure(logger, "getting agent state", e)
             return {"error": str(e)}
     
     async def _perform_health_check(self) -> Dict[str, Any]:

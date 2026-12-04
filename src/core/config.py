@@ -279,6 +279,10 @@ class Settings(BaseSettings):
     # purges; core/background_workers.py). Off only on a stack running the test
     # gate (docker-compose.gate.yml), so nothing but the tests touches test tenants.
     BACKGROUND_WORKERS_ENABLED: bool = Field(default=True, env="BACKGROUND_WORKERS_ENABLED")
+    # Strict-Transport-Security on API responses, in seconds; 0 sends none. On where TLS is the platform's
+    # own (hosted: a year). Off by default: a self-hosted install behind a private or fallback
+    # certificate would otherwise lock its users out for the whole max-age, with no click-through.
+    API_HSTS_MAX_AGE: int = Field(default=0, env="API_HSTS_MAX_AGE")
     DATA_PATH: str = Field(default="/tmp/aictrlnet", env="DATA_PATH")
     # Explicit opt-in for a deployment that handles PHI. When true, the startup
     # guard below refuses to boot unless documents can only land on the encrypted

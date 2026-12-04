@@ -24,6 +24,7 @@ from adapters.models import (
     AdapterResponse as AdapterResult,
     AdapterCategory
 )
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ class MCPConnection:
             # A refused destination is a reason, not a failed handshake.
             raise
         except Exception as e:
-            logger.error(f"Failed to connect to MCP server {self.config.name}: {e}")
+            log_failure(logger, f"connect to MCP server {self.config.name}", e)
             return False
 
     async def _connect_stdio(self) -> bool:
@@ -188,7 +189,7 @@ class MCPConnection:
             logger.error(f"MCP server command not found: {self.config.command}")
             return False
         except Exception as e:
-            logger.error(f"Failed to start MCP server {self.config.name}: {e}")
+            log_failure(logger, f"start MCP server {self.config.name}", e)
             return False
 
     async def _connect_http_sse(self) -> bool:
@@ -288,7 +289,7 @@ class MCPConnection:
             return True
 
         except Exception as e:
-            logger.error(f"HTTP initialize failed for {self.config.name}: {e}")
+            log_failure(logger, f"HTTP initialize for {self.config.name}", e)
             return False
 
     async def _http_request(
@@ -332,7 +333,7 @@ class MCPConnection:
             ]
             logger.info(f"Loaded {len(self.tools)} tools from {self.config.name} via HTTP")
         except Exception as e:
-            logger.warning(f"Failed to fetch tools via HTTP from {self.config.name}: {e}")
+            log_failure(logger, f"fetch tools via HTTP from {self.config.name}", e, logging.WARNING)
 
     async def _fetch_resources_http(self) -> None:
         """Fetch resources from the server over HTTP."""
@@ -359,7 +360,7 @@ class MCPConnection:
             ]
             logger.info(f"Loaded {len(self.resources)} resources from {self.config.name} via HTTP")
         except Exception as e:
-            logger.warning(f"Failed to fetch resources via HTTP from {self.config.name}: {e}")
+            log_failure(logger, f"fetch resources via HTTP from {self.config.name}", e, logging.WARNING)
 
     async def _initialize(self) -> bool:
         """Perform MCP initialization handshake.
@@ -426,7 +427,7 @@ class MCPConnection:
             logger.error(f"Timeout waiting for initialize response from {self.config.name}")
             return False
         except Exception as e:
-            logger.error(f"Initialize failed for {self.config.name}: {e}")
+            log_failure(logger, f"Initialize for {self.config.name}", e)
             return False
 
     async def _fetch_tools(self) -> None:
@@ -465,7 +466,7 @@ class MCPConnection:
             logger.info(f"Loaded {len(self.tools)} tools from {self.config.name}")
 
         except Exception as e:
-            logger.warning(f"Failed to fetch tools from {self.config.name}: {e}")
+            log_failure(logger, f"fetch tools from {self.config.name}", e, logging.WARNING)
 
     async def _fetch_resources(self) -> None:
         """Fetch available resources from the server."""
@@ -498,7 +499,7 @@ class MCPConnection:
             logger.info(f"Loaded {len(self.resources)} resources from {self.config.name}")
 
         except Exception as e:
-            logger.warning(f"Failed to fetch resources from {self.config.name}: {e}")
+            log_failure(logger, f"fetch resources from {self.config.name}", e, logging.WARNING)
 
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Call a tool on the MCP server.
@@ -617,12 +618,12 @@ class MCPConnection:
                     message = json.loads(line.decode().strip())
                     await self._handle_message(message)
                 except json.JSONDecodeError as e:
-                    logger.warning(f"Invalid JSON from server: {e}")
+                    log_failure(logger, "parsing JSON from server", e, logging.WARNING)
 
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(f"Error reading from MCP server: {e}")
+            log_failure(logger, "reading from MCP server", e)
         finally:
             self._fail_pending_requests(
                 RuntimeError(
@@ -899,7 +900,7 @@ class MCPClientAdapter(BaseAdapter):
                 )
 
         except Exception as e:
-            logger.error(f"MCP adapter error: {e}")
+            log_failure(logger, "MCP adapter", e)
             duration = (datetime.utcnow() - start_time).total_seconds() * 1000
             return AdapterResult(
                 request_id=request_id,

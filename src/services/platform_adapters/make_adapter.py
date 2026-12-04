@@ -19,6 +19,7 @@ from .base import (
     HealthCheckResult
 )
 from .registry import register_adapter
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ class MakeAdapter(BasePlatformAdapter):
                     return False, f"Authentication failed: {response.status_code}"
                     
         except Exception as e:
-            logger.error(f"Credential validation error: {e}")
+            log_failure(logger, "Credential validation error", e)
             return False, str(e)
     
     async def list_workflows(
@@ -170,7 +171,7 @@ class MakeAdapter(BasePlatformAdapter):
                 return workflows
                 
         except Exception as e:
-            logger.error(f"Error listing scenarios: {e}")
+            log_failure(logger, "Error listing scenarios", e)
             return []
     
     async def get_workflow_info(
@@ -216,7 +217,7 @@ class MakeAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            logger.error(f"Error getting scenario info: {e}")
+            log_failure(logger, "Error getting scenario info", e)
             return None
     
     async def execute_workflow(
@@ -324,7 +325,7 @@ class MakeAdapter(BasePlatformAdapter):
                 completed_at=datetime.utcnow()
             )
         except Exception as e:
-            logger.error(f"Make.com execution error: {e}")
+            log_failure(logger, "Make.com execution error", e)
             return ExecutionResponse(
                 execution_id=f"make-error-{datetime.utcnow().timestamp()}",
                 status=ExecutionStatus.FAILED,
@@ -381,7 +382,7 @@ class MakeAdapter(BasePlatformAdapter):
                 )
                 
         except Exception as e:
-            logger.error(f"Error getting execution status: {e}")
+            log_failure(logger, "Error getting execution status", e)
             return None
     
     async def cancel_execution(
@@ -406,7 +407,7 @@ class MakeAdapter(BasePlatformAdapter):
                 return response.status_code in [200, 204]
                 
         except Exception as e:
-            logger.error(f"Error cancelling execution: {e}")
+            log_failure(logger, "Error cancelling execution", e)
             return False
     
     async def health_check(
@@ -546,7 +547,7 @@ class MakeAdapter(BasePlatformAdapter):
                     return 0
                     
         except Exception as e:
-            logger.error(f"Error getting workflow count: {e}")
+            log_failure(logger, "Error getting workflow count", e)
             return 0
     
     async def test_workflow(

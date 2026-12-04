@@ -16,6 +16,7 @@ from adapters.models import (
     AdapterResponse as AdapterResult,
     AdapterCategory
 )
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ class LLMServiceAdapter(BaseAdapter):
             else:
                 raise ConnectionError(f"LLM Service returned status {response.status_code}")
         except Exception as e:
-            logger.error(f"Failed to initialize LLM Service Adapter: {e}")
+            log_failure(logger, "initialize LLM Service Adapter", e)
             raise
     
     async def execute(self, task) -> AdapterResult:
@@ -159,7 +160,7 @@ class LLMServiceAdapter(BaseAdapter):
             # it must fail, and never be retried on the platform's key.
             raise
         except Exception as e:
-            logger.error(f"LLM Service execution failed: {e}")
+            log_failure(logger, "LLM Service execution", e)
             self.metrics.total_requests += 1
             self.metrics.failed_requests += 1
 
@@ -216,7 +217,7 @@ class LLMServiceAdapter(BaseAdapter):
             if tenant_id:
                 # The HTTP hop carries no tenant, so it would run on the platform's key.
                 raise
-            logger.warning(f"Direct LLM call failed ({type(direct_err).__name__}: {direct_err}), falling back to HTTP")
+            log_failure(logger, "Direct LLM call (falling back to HTTP)", direct_err, logging.WARNING)
 
         # Fallback: HTTP call
         payload = {

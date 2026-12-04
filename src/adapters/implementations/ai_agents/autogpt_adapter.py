@@ -10,6 +10,7 @@ from adapters.implementations.ai_agents.cascade_errors import cascade_failed_age
 from adapters.implementations.ai_agents.llm_bridge import ServiceLLM
 from adapters.models import AdapterConfig, AdapterCategory, Edition
 from adapters.registry import adapter_registry
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,7 @@ class AutoGPTAdapter(AgenticAIAdapter):
             }
             
         except Exception as e:
-            logger.error(f"Failed to create AutoGPT agent: {e}")
+            log_failure(logger, "create AutoGPT agent", e)
             return {
                 "type": "error",
                 "error": str(e)
@@ -198,7 +199,7 @@ class AutoGPTAdapter(AgenticAIAdapter):
                         "agent_type": "autogpt"
                     }
                 except Exception as e:
-                    logger.error(f"Cascading AutoGPT execution failed: {e}")
+                    log_failure(logger, "Cascading AutoGPT execution", e)
                     return cascade_failed_run("AutoGPT", e, start_time)
         
         

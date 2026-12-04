@@ -18,6 +18,7 @@ from adapters.models import (
     AdapterCategory,
     AdapterResponse,
 )
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,7 @@ class DeepSeekAdapter(BaseAdapter):
                 },
             )
         except Exception as e:
-            logger.error(f"DeepSeek API error: {e}")
+            log_failure(logger, "DeepSeek API", e)
             return AdapterResponse(
                 request_id=request_id,
                 capability=capability,
