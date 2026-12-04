@@ -6,10 +6,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
+from core.dependencies import require_superuser
 from core.security import get_current_active_user
+from core.ssrf import SSRFError
 from services.bridge import BridgeService
 
-router = APIRouter()
+# Platform administrators only, every route, until bridges carry a tenant: the tables have
+# no tenant column and the service queries them unscoped, so any signed-in user could read
+# every tenant's connections (config included) and make the server call their URLs.
+router = APIRouter(dependencies=[Depends(require_superuser)])
 
 
 class BridgeConnectionRequest(BaseModel):
@@ -113,13 +118,18 @@ async def create_bridge_connection(
     """Create a new bridge connection."""
     service = BridgeService(db)
     
-    connection = await service.create_connection(
-        name=request.name,
-        source_type=request.source_type,
-        target_type=request.target_type,
-        config=request.config,
-        metadata=request.metadata
-    )
+    try:
+        connection = await service.create_connection(
+            name=request.name,
+            source_type=request.source_type,
+            target_type=request.target_type,
+            config=request.config,
+            metadata=request.metadata
+        )
+    except SSRFError as e:
+        raise HTTPException(status_code=400, detail=f"URL not allowed: {e}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     
     return BridgeConnectionResponse(
         id=connection.id,
@@ -206,7 +216,9 @@ async def sync_bridge_connection(
         )
         
         return BridgeSyncResponse(**result)
-        
+
+    except SSRFError as e:
+        raise HTTPException(status_code=400, detail=f"URL not allowed: {e}")
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

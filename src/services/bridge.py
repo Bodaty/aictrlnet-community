@@ -7,7 +7,21 @@ import time
 import json
 from datetime import datetime
 
+from core.ssrf import pin_outbound_client, validate_outbound_url
 from models.community import BridgeConnection, BridgeSync
+
+
+def check_outbound(source_type: str, target_type: str, config: Dict[str, Any]) -> None:
+    """Every URL a bridge calls must pass the platform's outbound guard (core/ssrf.py).
+
+    Checked when a connection is made and again before every sync, since a host can resolve
+    differently later; the requests themselves are also pinned to a checked address.
+    """
+    config = config or {}
+    for kind, side in ((source_type, "source"), (target_type, "target")):
+        url = (config.get(side) or {}).get("url")
+        if kind == "api" and url:
+            validate_outbound_url(url)
 
 
 class BridgeService:
@@ -58,7 +72,8 @@ class BridgeService:
             raise ValueError(f"Unsupported source type: {source_type}")
         if target_type not in self.SUPPORTED_TYPES["target"]:
             raise ValueError(f"Unsupported target type: {target_type}")
-        
+        check_outbound(source_type, target_type, config)
+
         connection = BridgeConnection(
             name=name,
             source_type=source_type,
@@ -120,7 +135,8 @@ class BridgeService:
         
         if connection.status != "active" and not force:
             raise ValueError(f"Connection is not active (status: {connection.status})")
-        
+        check_outbound(connection.source_type, connection.target_type, connection.config)
+
         start_time = time.time()
         
         # Create sync record
@@ -217,7 +233,8 @@ class BridgeService:
             if not url:
                 raise ValueError("API source requires 'url' in config")
             headers = config.get("headers", {})
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            validate_outbound_url(url)
+            async with pin_outbound_client(httpx.AsyncClient(timeout=30.0, follow_redirects=False)) as client:
                 resp = await client.get(url, headers=headers, params=config.get("params", {}))
                 resp.raise_for_status()
                 data = resp.json()
@@ -247,7 +264,8 @@ class BridgeService:
             if not url:
                 raise ValueError("API target requires 'url' in config")
             headers = config.get("headers", {})
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            validate_outbound_url(url)
+            async with pin_outbound_client(httpx.AsyncClient(timeout=30.0, follow_redirects=False)) as client:
                 for item in data:
                     try:
                         resp = await client.post(url, json=item, headers=headers)
