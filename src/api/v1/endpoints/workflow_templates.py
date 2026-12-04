@@ -336,7 +336,7 @@ async def create_template(
     Create a new workflow template.
     
     Creates a custom template that can be used to generate workflows.
-    The template definition will be stored as a JSON file.
+    The template definition is stored in the database.
     """
     try:
         template = await template_service.create_template(

@@ -397,31 +397,36 @@ class SystemManifestService:
         self.manifest["adapters"] = adapter_manifest
 
     async def _scan_endpoints(self):
-        """Scan API endpoints based on edition."""
+        """List the API endpoints this process serves.
+
+        Read from the serving app (core.serving_app), which every edition's app
+        records when it is built: Business and Enterprise assemble their routes in
+        their app classes, so no router module holds them all. Outside a running
+        app (a script, a unit test) Community's router module is the fallback.
+        """
+        from core.serving_app import get_serving_app
+
         endpoints = {}
-
-        try:
-            # Import the appropriate router based on edition
-            if self.edition == "enterprise":
-                from api.v1.enterprise_router import api_router
-            elif self.edition == "business":
-                from api.v1.business_router import api_router
-            else:
+        app = get_serving_app()
+        if app is not None:
+            routes = app.routes
+        else:
+            try:
                 from api.v1.community_router import api_router
+                routes = api_router.routes
+            except ImportError as e:
+                logger.warning(f"[Manifest] No serving app, and Community's router did not import: {e}")
+                routes = []
 
-            # Extract routes
-            for route in api_router.routes:
-                if isinstance(route, APIRoute):
-                    key = f"{list(route.methods)[0] if route.methods else 'GET'} {route.path}"
-                    endpoints[key] = {
-                        "path": route.path,
-                        "methods": list(route.methods) if route.methods else [],
-                        "name": route.name,
-                        "tags": route.tags
-                    }
-
-        except ImportError as e:
-            logger.warning(f"[Manifest] Could not import router for {self.edition}: {e}")
+        for route in routes:
+            if isinstance(route, APIRoute):
+                key = f"{sorted(route.methods)[0] if route.methods else 'GET'} {route.path}"
+                endpoints[key] = {
+                    "path": route.path,
+                    "methods": sorted(route.methods) if route.methods else [],
+                    "name": route.name,
+                    "tags": route.tags
+                }
 
         self.manifest["endpoints"] = endpoints
 

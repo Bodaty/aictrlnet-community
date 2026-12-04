@@ -442,6 +442,9 @@ class AICtrlNetApp:
     
     def get_app(self) -> FastAPI:
         """Get the FastAPI application instance."""
+        from core.serving_app import set_serving_app
+
+        set_serving_app(self.app)
         return self.app
 
 

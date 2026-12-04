@@ -76,6 +76,9 @@ class WorkflowTemplateCreate(WorkflowTemplateBase):
     definition_path: Optional[str] = Field(None, max_length=500)
     thumbnail_path: Optional[str] = Field(None, max_length=500)
     parent_template_id: Optional[UUID] = None
+    # The template's definition ({"parameters": [...], "workflow": {"nodes", "edges"}}).
+    # Stored in the database; None means an empty workflow.
+    definition: Optional[Dict[str, Any]] = None
     
     @validator('definition_path')
     def validate_definition_path(cls, v):

@@ -1,7 +1,7 @@
 """Workflow template models for Community Edition."""
 
 from sqlalchemy import Column, String, Text, JSON, Boolean, DateTime, ForeignKey, Index, Integer, DECIMAL, Enum
-from sqlalchemy.dialects.postgresql import UUID, ARRAY
+from sqlalchemy.dialects.postgresql import UUID, ARRAY, JSONB
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import uuid
@@ -39,6 +39,9 @@ class WorkflowTemplate(Base):
     
     # File storage
     definition_path = Column(String(500), nullable=False)
+    # A user template's definition. System templates leave it NULL and are read
+    # from their file in the image (definition_path).
+    definition = Column(JSONB)
     thumbnail_path = Column(String(500))
     
     # Template metadata

@@ -1,6 +1,7 @@
 """Workflow template service for managing template operations."""
 
 import asyncio
+import copy
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,23 @@ def load_contained_template(definition_path: str, roots) -> Dict[str, Any]:
     raise FileNotFoundError(f"Template file not found: {definition_path}")
 
 
+def _relative_to_root(path: str, root) -> Optional[str]:
+    """An absolute path under root, as a path relative to it; None otherwise.
+
+    Sync (realpath touches the filesystem): call via asyncio.to_thread.
+    """
+    if not os.path.isabs(path):
+        return None
+    real_root = os.path.realpath(str(root))
+    real = os.path.realpath(path)
+    try:
+        if os.path.commonpath([real, real_root]) != real_root:
+            return None
+    except ValueError:
+        return None
+    return os.path.relpath(real, real_root)
+
+
 # Synchronous filesystem primitives. Async callers MUST reach these through
 # asyncio.to_thread: a blocking syscall on the event loop parks the whole
 # worker in uninterruptible D-state whenever the VirtioFS mount stalls, and a
@@ -114,17 +132,6 @@ def load_contained_template(definition_path: str, roots) -> Dict[str, Any]:
 def _read_json(path: Path) -> Dict[str, Any]:
     with open(path, 'r') as f:
         return json.load(f)
-
-
-def _write_json(path: Path, content: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'w') as f:
-        json.dump(content, f, indent=2)
-
-
-def _copy_json(source: Path, dest: Path) -> None:
-    content = _read_json(source)
-    _write_json(dest, content)
 
 
 def _list_category_json_files(system_dir: Path, categories: Optional[set] = None) -> List[tuple]:
@@ -223,31 +230,89 @@ class WorkflowTemplateService:
             with open(template_file, 'r') as f:
                 template_data = json.load(f)
 
-            # Extract preview data (first 5 nodes max)
-            # Check if nodes are in workflow field (new format) or root (old format)
-            if 'workflow' in template_data and isinstance(template_data['workflow'], dict):
-                nodes = template_data['workflow'].get('nodes', [])
-                edges = template_data['workflow'].get('edges', [])
-            else:
-                nodes = template_data.get('nodes', [])
-                edges = template_data.get('edges', [])
-            
-            preview_nodes = nodes[:5] if nodes else []
-            preview_edges = [e for e in edges if 
-                            e.get('source') in [n.get('id') for n in preview_nodes] and 
-                            e.get('target') in [n.get('id') for n in preview_nodes]]
-            
-            return {
-                'preview': {
-                    'nodes': preview_nodes,
-                    'edges': preview_edges
-                },
-                'node_count': len(nodes),
-                'edge_count': len(edges)
-            }
+            return self._preview_from_definition(template_data)
         except Exception as e:
             logger.debug(f"Error loading template preview from {definition_path}: {e}")
             return None
+
+    @staticmethod
+    def _preview_from_definition(template_data: Dict[str, Any]) -> Dict[str, Any]:
+        """The list preview of a definition: its first 5 nodes and their edges."""
+        # Extract preview data (first 5 nodes max)
+        # Check if nodes are in workflow field (new format) or root (old format)
+        if 'workflow' in template_data and isinstance(template_data['workflow'], dict):
+            nodes = template_data['workflow'].get('nodes', [])
+            edges = template_data['workflow'].get('edges', [])
+        else:
+            nodes = template_data.get('nodes', [])
+            edges = template_data.get('edges', [])
+        
+        preview_nodes = nodes[:5] if nodes else []
+        preview_edges = [e for e in edges if 
+                        e.get('source') in [n.get('id') for n in preview_nodes] and 
+                        e.get('target') in [n.get('id') for n in preview_nodes]]
+        
+        return {
+            'preview': {
+                'nodes': preview_nodes,
+                'edges': preview_edges
+            },
+            'node_count': len(nodes),
+            'edge_count': len(edges)
+        }
+
+    async def _template_preview(self, template: WorkflowTemplate) -> Optional[Dict[str, Any]]:
+        """A listed template's preview: from its stored definition, else its file (off the loop)."""
+        if template.definition is not None:
+            try:
+                return self._preview_from_definition(template.definition)
+            except Exception as e:
+                logger.debug(f"Error building the preview of template {template.id}: {e}")
+                return None
+        return await asyncio.to_thread(self._load_template_preview, template.definition_path)
+
+    async def _read_definition(self, db: AsyncSession, template: WorkflowTemplate) -> Dict[str, Any]:
+        """A template's definition: the database copy, else its file.
+
+        User templates live in the database (migration td1ef2in3db4). One created
+        before that still has only its file; read here, it is stored at once, so it
+        survives the container. That covers the containers the migration couldn't
+        see into: Business and Enterprise wrote theirs under their own home dirs.
+        """
+        if template.definition is not None:
+            return copy.deepcopy(template.definition)
+        path = str(template.definition_path)
+        if not template.is_system and self.base_template_dir is not None:
+            under_root = await asyncio.to_thread(_relative_to_root, path, self.base_template_dir)
+        else:
+            under_root = None
+        if under_root is not None:
+            # create_template stored absolute paths under this service's template root;
+            # read one only from inside that root.
+            definition = await asyncio.to_thread(
+                load_contained_template, under_root, [self.base_template_dir])
+        else:
+            definition = await self._load_template_definition(path)
+        if not template.is_system:
+            await self._store_definition(db, template, definition)
+        return definition
+
+    async def _store_definition(self, db: AsyncSession, template: WorkflowTemplate,
+                                definition: Dict[str, Any]) -> None:
+        """Keep a user template's file-read definition in the database.
+
+        Committed here only when the session has nothing else pending; otherwise it
+        goes with the caller's own commit.
+        """
+        template.definition = definition
+        if db.new or db.deleted or any(obj is not template for obj in db.dirty):
+            return
+        try:
+            await db.commit()
+            logger.info(f"Stored template {template.id}'s definition from its file in the database")
+        except Exception as e:
+            await db.rollback()
+            logger.warning(f"Could not store template {template.id}'s definition in the database: {e}")
     
     async def _load_template_definition(self, definition_path: str) -> Dict[str, Any]:
         """Load the full template definition from a file, off the event loop.
@@ -372,14 +437,11 @@ class WorkflowTemplateService:
         for template in templates:
             response = WorkflowTemplateResponse.model_validate(template)
 
-            # Try to load preview data from the template definition file.
-            # _load_template_preview does blocking disk I/O, so run it off the
-            # event loop; skip entirely when the caller doesn't need preview
-            # (e.g. MCP list_templates) to avoid per-row file reads.
+            # Preview from the stored definition, else the file (read off the
+            # event loop); skipped when the caller doesn't need it (e.g. MCP
+            # list_templates), to avoid per-row file reads.
             if request.load_preview and template.definition_path:
-                preview_data = await asyncio.to_thread(
-                    self._load_template_preview, template.definition_path
-                )
+                preview_data = await self._template_preview(template)
                 if preview_data:
                     response.preview = preview_data.get('preview')
                     response.node_count = preview_data.get('node_count')
@@ -426,14 +488,7 @@ class WorkflowTemplateService:
         # Load workflow definition if requested
         if load_definition:
             try:
-                # Construct full path - keep relative paths relative
-                if template.definition_path.startswith('/'):
-                    full_path = template.definition_path
-                else:
-                    # Keep relative paths relative so they work from current directory
-                    full_path = template.definition_path
-                
-                definition = await self._load_template_definition(full_path)
+                definition = await self._read_definition(db, template)
                 # Check if workflow is in a nested 'workflow' field (new format) or at root (old format)
                 if 'workflow' in definition and isinstance(definition['workflow'], dict):
                     response.workflow_definition = definition['workflow']
@@ -466,42 +521,63 @@ class WorkflowTemplateService:
         user_id: str,
         create_data: WorkflowTemplateCreate
     ) -> WorkflowTemplateResponse:
-        """Create a new workflow template."""
-        # Generate file path
+        """Create a new workflow template.
+
+        The definition is stored in the database row, never as a file: no install
+        keeps the template directory on a volume, and hosted has no disk, so a file
+        was lost whenever the container was recreated. definition_path stays a
+        relative name for the template (personal/<user>/<name>.json).
+        """
+        import uuid as _uuid
+
+        template_id = _uuid.uuid4()
         file_path = self._generate_file_path(user_id, create_data.name, is_personal=True)
-        
-        # Create template record
+        definition = self._new_definition(template_id, create_data, user_id)
+
         template = WorkflowTemplate(
-            **create_data.model_dump(exclude={"definition_path"}),
+            **create_data.model_dump(exclude={"definition_path", "definition"}),
+            id=template_id,
             owner_id=user_id,
-            definition_path=str(file_path),
+            definition_path=str(file_path.relative_to(self.base_template_dir)),
+            definition=definition,
             # Column defaults, set here so the response never depends on a refresh.
             is_system=False,
             version=1,
             usage_count=0,
         )
-        
+
         db.add(template)
         await db.commit()
         await db.refresh(template)
-        
-        # Create initial template file
-        await self._create_template_file(file_path, {
-            "version": "1.0",
-            "id": str(template.id),
-            "name": template.name,
-            "description": template.description,
-            "metadata": {
-                "created": datetime.utcnow().isoformat(),
-                "author": user_id
-            },
-            "workflow": {
-                "nodes": [],
-                "edges": []
-            }
-        })
-        
+
         return WorkflowTemplateResponse.model_validate(template)
+
+    @staticmethod
+    def _new_definition(template_id, create_data: WorkflowTemplateCreate, user_id: str) -> Dict[str, Any]:
+        """A new template's stored definition, in the template file format.
+
+        The supplied definition may be the file format ({"workflow": {...},
+        "parameters": [...]}) or a bare workflow ({"nodes", "edges"}); none is an
+        empty workflow.
+        """
+        supplied = copy.deepcopy(create_data.definition or {})
+        metadata = supplied.pop("metadata", None) or {}
+        if isinstance(supplied.get("workflow"), dict):
+            body = supplied
+        else:
+            body = {"workflow": {"nodes": supplied.pop("nodes", []), "edges": supplied.pop("edges", [])}}
+            if "parameters" in supplied:
+                body["parameters"] = supplied["parameters"]
+        for key in ("version", "id", "name", "description"):
+            body.pop(key, None)
+        return {
+            "version": "1.0",
+            "id": str(template_id),
+            "name": create_data.name,
+            "description": create_data.description,
+            "metadata": {"created": datetime.utcnow().isoformat(), "author": user_id, **metadata},
+            **body,
+        }
     
     async def get_template_by_id(
         self,
@@ -529,12 +605,8 @@ class WorkflowTemplateService:
         
         # Load definition if available
         try:
-            if template.definition_path:
-                # str, not Path: the Business/Enterprise sync bodies branch on
-                # file_path.startswith('/'), which a Path object doesn't have —
-                # the AttributeError was swallowed below, silently leaving
-                # workflow_definition None on those editions.
-                definition = await self._load_template_definition(str(template.definition_path))
+            if template.definition is not None or template.definition_path:
+                definition = await self._read_definition(db, template)
                 response.workflow_definition = definition
                 response.parameters = definition.get("parameters", [])
         except Exception as e:
@@ -768,29 +840,19 @@ class WorkflowTemplateService:
             estimated_duration=original.estimated_duration,
             required_adapters=original.required_adapters,
             required_capabilities=original.required_capabilities,
-            definition_path="temp"  # Will be updated
+            definition=self._fork_definition(original, template_id),
         )
-        
-        new_template = await self.create_template(db, user_id, create_data)
-        
-        # Copy workflow definition
-        if original.workflow_definition:
-            definition_path = Path(new_template.definition_path)
-            await self._create_template_file(definition_path, {
-                "version": "1.0",
-                "id": str(new_template.id),
-                "name": new_template.name,
-                "description": new_template.description,
-                "metadata": {
-                    "created": datetime.utcnow().isoformat(),
-                    "author": user_id,
-                    "forked_from": str(template_id)
-                },
-                "parameters": original.parameters,
-                "workflow": original.workflow_definition
-            })
-        
-        return new_template
+
+        return await self.create_template(db, user_id, create_data)
+
+    @staticmethod
+    def _fork_definition(original: WorkflowTemplateDetail, template_id) -> Dict[str, Any]:
+        """The definition a fork starts with: a copy of the original's."""
+        return {
+            "metadata": {"forked_from": str(template_id)},
+            "parameters": copy.deepcopy(original.parameters or []),
+            "workflow": copy.deepcopy(original.workflow_definition or {"nodes": [], "edges": []}),
+        }
     
     async def add_review(
         self,
@@ -906,14 +968,6 @@ class WorkflowTemplateService:
     
     # NOTE: _load_template_definition is defined at line ~138 with path resolution logic
     # DO NOT add another definition here - it would shadow the correct implementation
-    
-    async def _create_template_file(self, file_path: Path, content: Dict[str, Any]) -> None:
-        """Create a template file."""
-        try:
-            await asyncio.to_thread(_write_json, file_path, content)
-        except Exception as e:
-            logger.error(f"Failed to create template file: {e}")
-            raise ValidationError(f"Failed to create template file: {str(e)}")
     
     def _generate_file_path(
         self,
@@ -1069,17 +1123,6 @@ class WorkflowTemplateService:
         
         await db.commit()
     
-    async def copy_template_definition(
-        self,
-        source_path: str,
-        dest_path: str
-    ) -> None:
-        """Copy a template definition file."""
-        try:
-            await asyncio.to_thread(_copy_json, Path(source_path), Path(dest_path))
-        except Exception as e:
-            logger.error(f"Failed to copy template: {e}")
-            raise ValidationError(f"Failed to copy template: {str(e)}")
     
     async def get_templates_by_ids(
         self,
@@ -1162,11 +1205,26 @@ class WorkflowTemplateService:
             "estimated_duration": data.get("estimatedDuration", "varies"),
             "required_adapters": data.get("requiredAdapters", []),
             "required_capabilities": data.get("requiredCapabilities", []),
-            "definition_path": f"imported/{user_id}/{data.get('name', 'template').lower().replace(' ', '-')}.json"
+            "definition_path": f"imported/{user_id}/{data.get('name', 'template').lower().replace(' ', '-')}.json",
+            "definition": self._imported_definition(data),
         }
         
         return template_data
     
+    @staticmethod
+    def _imported_definition(data: Dict[str, Any]) -> Dict[str, Any]:
+        """An imported template's definition: its workflow and parameters, as parsed."""
+        workflow = data.get("workflow") if isinstance(data.get("workflow"), dict) else data.get("definition")
+        if not isinstance(workflow, dict):
+            workflow = {"nodes": data.get("nodes", []), "edges": data.get("edges", [])}
+        workflow = dict(workflow)
+        if "edges" not in workflow and isinstance(workflow.get("connections"), list):
+            workflow["edges"] = workflow.pop("connections")
+        definition = {"workflow": workflow}
+        if isinstance(data.get("parameters"), (list, dict)):
+            definition["parameters"] = data["parameters"]
+        return definition
+
     async def export_template(
         self,
         export_data: Dict[str, Any],
