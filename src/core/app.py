@@ -241,6 +241,9 @@ class AICtrlNetApp:
             lifespan=lifespan,
         )
 
+        # Q/G/S/M fails closed: a refused save answers 503 on any route (5 Dec 2026).
+        from services.workflow_governance import register_governance_handler
+        register_governance_handler(self.app)
         self._add_middleware()
         self._add_routes()
     
