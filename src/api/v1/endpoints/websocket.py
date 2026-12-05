@@ -185,15 +185,17 @@ async def websocket_endpoint(
             
     except WebSocketDisconnect:
         manager.disconnect(websocket)
-        # Notify others that user disconnected (optional)
-        await manager.broadcast(
-            json.dumps({
-                "type": "user_disconnected",
-                "user_id": user["id"],
-                "timestamp": datetime.utcnow().isoformat()
-            }),
-            exclude_user=user["id"]
-        )
+        # Tell the user's own tenant only: other tenants' connections never see who is online here.
+        if user.get("tenant_id"):
+            await manager.send_to_tenant(
+                json.dumps({
+                    "type": "user_disconnected",
+                    "user_id": user["id"],
+                    "timestamp": datetime.utcnow().isoformat()
+                }),
+                user["tenant_id"],
+                exclude_user=user["id"]
+            )
 
 
 async def can_broadcast(db: AsyncSession, user: Dict) -> bool:

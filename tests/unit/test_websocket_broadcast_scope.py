@@ -53,6 +53,30 @@ async def test_an_admins_broadcast_reaches_their_tenant_and_no_other(connections
 
 
 @pytest.mark.asyncio
+async def test_a_disconnect_is_announced_to_the_users_own_tenant_only(connections, monkeypatch):
+    """The disconnect notice went to every connection on the service, every tenant's (5 Dec 2026)."""
+    from unittest.mock import AsyncMock
+
+    from fastapi import WebSocketDisconnect
+
+    colleague = await _connect(connections, "member-a", "tenant-a")
+    stranger = await _connect(connections, "member-b", "tenant-b")
+
+    class LeavingSocket(FakeSocket):
+        async def receive_text(self):
+            raise WebSocketDisconnect()
+
+    monkeypatch.setattr(ws, "verify_token", AsyncMock(return_value={
+        "id": "leaver-a", "username": "leaver", "tenant_id": "tenant-a"}))
+    monkeypatch.setattr(ws, "can_broadcast", AsyncMock(return_value=False))
+
+    await ws.websocket_endpoint(LeavingSocket(), token="jwt", edition="enterprise", db=None)
+
+    assert [m["user_id"] for m in colleague.sent if m["type"] == "user_disconnected"] == ["leaver-a"]
+    assert stranger.sent == []
+
+
+@pytest.mark.asyncio
 async def test_a_member_cannot_broadcast(connections):
     sender = await _connect(connections, "member-a", "tenant-a")
     colleague = await _connect(connections, "other-a", "tenant-a")

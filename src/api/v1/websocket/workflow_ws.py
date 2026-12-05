@@ -4,6 +4,7 @@ from fastapi import WebSocket, WebSocketDisconnect, Depends, Query
 from typing import Optional, Dict, Set
 import json
 import asyncio
+import uuid
 import logging
 from datetime import datetime
 
@@ -11,11 +12,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import get_settings
 from core.database import get_db
 from core.security import verify_token
-from core.tenant_context import get_current_tenant_id
 from events.event_bus import event_bus
 from schemas.workflow_node import WorkflowExecutionUpdate
 
 logger = logging.getLogger(__name__)
+
+
+async def _execution_is_the_users(db: AsyncSession, execution_id: str, tenant_id: Optional[str]) -> bool:
+    """Whether this execution belongs to the caller's tenant. verify_token has bound the session to
+    the token's tenant, so row-level security already hides other tenants' executions; the tenant
+    is compared as well, so a session left on another tenant can't hand one over."""
+    from models.workflow_execution import WorkflowExecution
+    from sqlalchemy import select
+
+    if not tenant_id:
+        return False
+    try:
+        execution_uuid = uuid.UUID(str(execution_id))
+    except ValueError:
+        return False
+    owner = (await db.execute(
+        select(WorkflowExecution.tenant_id).where(WorkflowExecution.id == execution_uuid)
+    )).scalar_one_or_none()
+    return owner is not None and str(owner) == str(tenant_id)
 
 
 class WorkflowConnectionManager:
@@ -147,8 +166,13 @@ async def workflow_execution_websocket(
     user = {
         "email": user_info.get("email"),
         "user_id": user_info.get("id"),
-        "tenant_id": user_info.get("tenant_id") or get_current_tenant_id(),
+        "tenant_id": user_info.get("tenant_id"),
     }
+
+    # An execution's events are its tenant's: never join another tenant's run.
+    if not await _execution_is_the_users(db, execution_id, user["tenant_id"]):
+        await websocket.close(code=4403, reason="Not allowed")
+        return
 
     # Connect
     await manager.connect(websocket, execution_id, user)
@@ -211,7 +235,7 @@ async def workflow_catalog_websocket(
     user = {
         "email": user_info.get("email"),
         "user_id": user_info.get("id"),
-        "tenant_id": user_info.get("tenant_id") or get_current_tenant_id(),
+        "tenant_id": user_info.get("tenant_id"),
     }
 
     await websocket.accept()
