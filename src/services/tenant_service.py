@@ -140,7 +140,9 @@ class TenantService:
         Returns:
             List of tenants
         """
-        query = select(Tenant)
+        from core.platform_shared_rows import real_tenants
+
+        query = select(Tenant).where(real_tenants(Tenant.id))
 
         if status:
             query = query.where(Tenant.status == status)

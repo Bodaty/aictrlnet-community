@@ -1015,10 +1015,15 @@ async def _handle_test_adapter_config(
 ) -> Dict[str, Any]:
     from services.adapter_config import AdapterConfigService
 
+    from core.platform_shared_rows import SYSTEM_TENANT
+
     svc = AdapterConfigService(db)
-    config = await svc.get_user_config(user_id, arguments["config_id"])
+    config = await svc.get_config(config_id=arguments["config_id"], user_id=user_id)
     if not config:
         raise ToolExecutionError(f"Config {arguments['config_id']} not found")
+    if config.tenant_id == SYSTEM_TENANT:
+        # Testing records its result on the row; a platform key is written on an admin session only.
+        raise ToolExecutionError("A platform key is tested with POST /api/v1/adapter-config/config/{id}/test")
     result = await svc.test_config(config, timeout=arguments.get("timeout_seconds", 10))
     if hasattr(result, "model_dump"):
         return result.model_dump()
@@ -3389,7 +3394,8 @@ async def _handle_list_llm_models(
     try:
         from sqlalchemy import select
         from aictrlnet_business.models.ai_governance_complete import AIModel  # type: ignore
-        rows = (await db.execute(select(AIModel))).scalars().all()
+        from core.tenant_context import writer_tenant
+        rows = (await db.execute(select(AIModel).where(AIModel.readable_by(writer_tenant(db))))).scalars().all()
         for r in rows:
             key = (r.provider or "").lower() + "|" + (r.name or r.id or "").lower()
             if key in seen_keys:
@@ -3441,7 +3447,8 @@ async def _handle_get_llm_recommendation(
         try:
             from sqlalchemy import select
             from aictrlnet_business.models.ai_governance_complete import AIModel  # type: ignore
-            rows = (await db.execute(select(AIModel))).scalars().all()
+            from core.tenant_context import writer_tenant
+            rows = (await db.execute(select(AIModel).where(AIModel.readable_by(writer_tenant(db))))).scalars().all()
             for r in rows:
                 caps = r.capabilities or []
                 if task_type and caps and task_type not in caps:
@@ -4264,10 +4271,12 @@ async def _handle_list_tenants(
     # override to prefer.
     from sqlalchemy import select
 
+    from core.platform_shared_rows import real_tenants
     from models.tenant import Tenant
 
     query = (
         select(Tenant)
+        .where(real_tenants(Tenant.id))
         .limit(min(int(arguments.get("limit", 100)), 500))
         .offset(int(arguments.get("offset", 0)))
     )
@@ -5826,16 +5835,19 @@ async def _handle_get_sla_status(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     from sqlalchemy import text
+    from core.tenant_context import writer_tenant
+
+    tenant_id = writer_tenant(db)
     row = (await db.execute(
-        text("SELECT id, name, metric, target_value, window_seconds FROM mcp_slas WHERE id = :id"),
-        {"id": arguments["sla_id"]},
+        text("SELECT id, name, metric, target_value, window_seconds FROM mcp_slas WHERE id = :id AND tenant_id = :t"),
+        {"id": arguments["sla_id"], "t": tenant_id},
     )).first()
     if not row:
         raise ToolExecutionError(f"SLA {arguments['sla_id']} not found")
     # Violations count
     viols = (await db.execute(
-        text("SELECT COUNT(*) FROM mcp_sla_violations WHERE sla_id = :id AND resolved = false"),
-        {"id": arguments["sla_id"]},
+        text("SELECT COUNT(*) FROM mcp_sla_violations WHERE sla_id = :id AND tenant_id = :t AND resolved = false"),
+        {"id": arguments["sla_id"], "t": tenant_id},
     )).first()
     return {
         "sla_id": row[0], "name": row[1], "metric": row[2],
@@ -5906,9 +5918,10 @@ async def _handle_list_workflow_versions(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     from sqlalchemy import text
+    from core.tenant_context import writer_tenant
     rows = (await db.execute(
-        text("SELECT version, created_by, created_at, change_summary FROM mcp_workflow_versions WHERE workflow_id = :w ORDER BY version DESC"),
-        {"w": arguments["workflow_id"]},
+        text("SELECT version, created_by, created_at, change_summary FROM mcp_workflow_versions WHERE workflow_id = :w AND tenant_id = :t ORDER BY version DESC"),
+        {"w": arguments["workflow_id"], "t": writer_tenant(db)},
     )).all()
     return {
         "workflow_id": arguments["workflow_id"],
@@ -5923,9 +5936,10 @@ async def _handle_get_workflow_version(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     from sqlalchemy import text
+    from core.tenant_context import writer_tenant
     row = (await db.execute(
-        text("SELECT version, definition_json, created_at, change_summary FROM mcp_workflow_versions WHERE workflow_id = :w AND version = :v"),
-        {"w": arguments["workflow_id"], "v": arguments["version"]},
+        text("SELECT version, definition_json, created_at, change_summary FROM mcp_workflow_versions WHERE workflow_id = :w AND version = :v AND tenant_id = :t"),
+        {"w": arguments["workflow_id"], "v": arguments["version"], "t": writer_tenant(db)},
     )).first()
     if not row:
         raise ToolExecutionError(f"Version {arguments['version']} of {arguments['workflow_id']} not found")
@@ -5963,10 +5977,11 @@ async def _handle_compare_workflow_versions(
     import json as _json
 
     from sqlalchemy import text
+    from core.tenant_context import writer_tenant
 
     rows = (await db.execute(
-        text("SELECT version, definition_json FROM mcp_workflow_versions WHERE workflow_id = :w AND version IN (:a, :b)"),
-        {"w": arguments["workflow_id"], "a": arguments["version_a"], "b": arguments["version_b"]},
+        text("SELECT version, definition_json FROM mcp_workflow_versions WHERE workflow_id = :w AND tenant_id = :t AND version IN (:a, :b)"),
+        {"w": arguments["workflow_id"], "t": writer_tenant(db), "a": arguments["version_a"], "b": arguments["version_b"]},
     )).all()
     defs = {}
     for r in rows:
@@ -6018,15 +6033,18 @@ async def _handle_get_role(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     from sqlalchemy import text
+    from core.tenant_context import writer_tenant
+
+    tenant_id = writer_tenant(db)
     role = (await db.execute(
-        text("SELECT id, name, description, is_system FROM mcp_roles WHERE id = :id"),
-        {"id": arguments["role_id"]},
+        text("SELECT id, name, description, is_system FROM mcp_roles WHERE id = :id AND tenant_id = :t"),
+        {"id": arguments["role_id"], "t": tenant_id},
     )).first()
     if not role:
         raise ToolExecutionError(f"Role {arguments['role_id']} not found")
     perms = (await db.execute(
-        text("SELECT resource, action, scope FROM mcp_role_permissions WHERE role_id = :id"),
-        {"id": arguments["role_id"]},
+        text("SELECT resource, action, scope FROM mcp_role_permissions WHERE role_id = :id AND tenant_id = :t"),
+        {"id": arguments["role_id"], "t": tenant_id},
     )).all()
     return {
         "id": role[0], "name": role[1], "description": role[2], "is_system": role[3],
@@ -6088,6 +6106,12 @@ async def _handle_grant_role(
 
     tenant_id = writer_tenant(db)
     await _require_role_admin(db, user_id, tenant_id)
+    role = (await db.execute(
+        text("SELECT id FROM mcp_roles WHERE id = :r AND tenant_id = :t"),
+        {"r": arguments["role_id"], "t": tenant_id},
+    )).first()
+    if not role:
+        raise ToolExecutionError(f"Role {arguments['role_id']} not found")
     try:
         await db.execute(
             text(

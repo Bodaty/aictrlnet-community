@@ -1118,9 +1118,10 @@ class WorkflowTemplateService:
         db: AsyncSession,
         template_id: UUID
     ) -> int:
-        """Get the number of workflows using this template."""
+        """Get the number of workflows the caller's tenant made from this template."""
         query = select(func.count()).where(
-            WorkflowTemplateUsage.template_id == template_id
+            WorkflowTemplateUsage.template_id == template_id,
+            WorkflowTemplateUsage.in_session_tenant(db),
         )
         result = await db.execute(query)
         return result.scalar() or 0

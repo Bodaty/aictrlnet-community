@@ -33,7 +33,11 @@ class AdapterConfigBase(BaseModel):
 
 class AdapterConfigCreate(AdapterConfigBase):
     """Schema for creating a user adapter configuration (UserAdapterConfig)."""
-    pass
+    shared: bool = Field(
+        False,
+        description="Save as the platform's shared key, which every tenant without its own key of this "
+                    "type uses (tenant 'system'). Platform superusers only.",
+    )
 
 
 class AdapterConfigUpdate(BaseModel):

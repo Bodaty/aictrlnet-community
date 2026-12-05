@@ -2351,7 +2351,7 @@ class ToolDispatcher:
         elif tool_name == "get_template_detail":
             return await self._get_template_detail(arguments, user_id)
         elif tool_name == "list_template_categories":
-            return await self._list_template_categories()
+            return await self._list_template_categories(user_id)
 
         # Agent tools — handled by dynamic routing via agent_service
 
@@ -3068,7 +3068,7 @@ class ToolDispatcher:
                 WorkflowTemplate.tags,
                 WorkflowTemplate.usage_count,
                 WorkflowTemplate.rating,
-            ).where(WorkflowTemplate.id == _UUID(template_id))
+            ).where(WorkflowTemplate.id == _UUID(template_id), WorkflowTemplate.visible_to(user_id))
 
             result = await self.db.execute(stmt)
             row = result.first()
@@ -3095,8 +3095,8 @@ class ToolDispatcher:
             logger.warning(f"[v4] get_template_detail failed: {e}")
             return ToolResult(success=False, error=str(e))
 
-    async def _list_template_categories(self) -> ToolResult:
-        """List template categories with counts from the database."""
+    async def _list_template_categories(self, user_id: str = None) -> ToolResult:
+        """List template categories with counts of the templates the user may open."""
         try:
             from sqlalchemy import select, func
             from models.workflow_templates import WorkflowTemplate
@@ -3111,6 +3111,7 @@ class ToolDispatcher:
                 )
                 .where(WorkflowTemplate.edition.in_(visible_editions(edition)))
                 .where(WorkflowTemplate.category.isnot(None))
+                .where(WorkflowTemplate.visible_to(user_id))
                 .group_by(WorkflowTemplate.category)
                 .order_by(func.count(WorkflowTemplate.id).desc())
             )

@@ -8,8 +8,8 @@ Two structural facts drive this module's shape — don't "simplify" them away:
    The audit write for ``status="timeout"`` must not reuse that session —
    it may be sitting on an aborted transaction, and its own ``commit()``
    would also commit/rollback whatever the handler left pending.
-2. ``audit_logs`` is FORCE ROW LEVEL SECURITY (``mcp_servers`` is not —
-   RLS there is deferred to a separate follow-up). Editions connect as the
+2. ``audit_logs`` is FORCE ROW LEVEL SECURITY (so is ``mcp_servers``, whose
+   self row is the platform's, readable by every tenant). Editions connect as the
    non-superuser role ``app``, and this engine's connection pins
    ``app.current_tenant_id`` to ``DEFAULT_TENANT_ID`` at connect (below),
    so a plain insert into ``audit_logs`` for any OTHER tenant — exactly
@@ -144,10 +144,9 @@ async def resolve_self_server_id(db: AsyncSession) -> Optional[str]:
     """Resolve the self MCP server row's id for FK-safe audit inserts.
 
     Called from inside ``audit_session()`` in practice, but does not itself
-    require the admin transaction: RLS on ``mcp_servers`` is not enabled by
-    the current migration set (deferred to a separate follow-up), so a
-    plain SELECT for the self row succeeds on any session with SELECT on
-    the table. The admin transaction this module builds is for the write
+    require the admin transaction: ``mcp_servers`` is FORCE ROW LEVEL
+    SECURITY (ac1tn2rl3s4) and the self row is the platform's ('system'),
+    which every tenant's session reads through the shared-read policy. The admin transaction this module builds is for the write
     side — ``audit_logs`` inserts, which ARE RLS-protected (see module
     docstring point 2) — not for this read.
 

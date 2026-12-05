@@ -90,24 +90,17 @@ class AdapterConfigService:
     ) -> UserAdapterConfig:
         """Create a new adapter configuration.
 
-        ``tenant_id`` scopes the credential to an org (GEO Phase B2). It is
-        derived from the authenticated user by the endpoint — never client
-        supplied — and is NULL for single-tenant Community/Business deployments
-        (which makes the row the shared/free-tier key).
+        ``tenant_id`` is the tenant the credential belongs to, derived from the
+        authenticated user by the endpoint, never client supplied: the caller's
+        tenant (default-tenant included), or ``system`` for the platform's shared
+        key, which only a superuser saves (the endpoint checks, and writes it on
+        an admin session). Under forced row-level security (ac1tn2rl3s4) a row
+        with no tenant would be refused.
         """
         # Encrypt credentials if provided
         encrypted_credentials = None
         if config_data.credentials:
             encrypted_credentials = encrypt_data(config_data.credentials)
-
-        # Normalize the synthetic default tenant to NULL: single-tenant
-        # deployments put every user on "default-tenant", but the resolver
-        # (get_adapter_credentials_for_tenant) reads real-tenant rows or
-        # NULL (shared) rows only — a literal "default-tenant" row would be
-        # orphaned and the saved key never used.
-        from core.tenant_context import DEFAULT_TENANT_ID
-        if tenant_id == DEFAULT_TENANT_ID:
-            tenant_id = None
 
         # Create configuration
         config = UserAdapterConfig(

@@ -131,12 +131,26 @@ class MarketplaceService:
             offset=request.offset,
         )
 
+    # ── Visibility ───────────────────────────────────────────────────────
+
+    def _readable(self):
+        """Items the caller may open by id: the published public gallery, which every tenant shares,
+        and any item whose author is in the caller's tenant (its private, org and draft items)."""
+        from core.tenant_context import writer_tenant
+        from models.user import User
+
+        own_authors = select(User.id).where(User.tenant_id == writer_tenant(self.db))
+        return or_(
+            and_(MarketplaceItem.status == "published", MarketplaceItem.visibility == "public"),
+            MarketplaceItem.author_id.in_(own_authors),
+        )
+
     # ── Get Item ─────────────────────────────────────────────────────────
 
     async def get_item(self, item_id: str) -> Optional[MarketplaceItemResponse]:
-        """Retrieve a single marketplace item by ID."""
+        """Retrieve a single marketplace item by ID, if the caller may see it."""
         result = await self.db.execute(
-            select(MarketplaceItem).where(MarketplaceItem.id == item_id)
+            select(MarketplaceItem).where(MarketplaceItem.id == item_id, self._readable())
         )
         item = result.scalar_one_or_none()
         if item is None:
@@ -157,6 +171,7 @@ class MarketplaceService:
             select(MarketplaceItem).where(
                 MarketplaceItem.id == item_id,
                 MarketplaceItem.status == "published",
+                self._readable(),
             )
         )
         item = item_result.scalar_one_or_none()
@@ -287,7 +302,12 @@ class MarketplaceService:
         limit: int = 20,
         offset: int = 0,
     ) -> MarketplaceReviewListResponse:
-        """Get reviews for a marketplace item."""
+        """Get reviews for a marketplace item the caller may see (none otherwise)."""
+        visible = (await self.db.execute(
+            select(MarketplaceItem.id).where(MarketplaceItem.id == item_id, self._readable())
+        )).scalar_one_or_none()
+        if visible is None:
+            return MarketplaceReviewListResponse(reviews=[], total=0)
         count_result = await self.db.execute(
             select(func.count()).select_from(MarketplaceReview).where(
                 MarketplaceReview.item_id == item_id,
@@ -316,9 +336,9 @@ class MarketplaceService:
         request: MarketplaceReviewCreate,
     ) -> MarketplaceReviewResponse:
         """Add a review/rating for a marketplace item."""
-        # Verify item exists
+        # Verify the item exists and the caller may see it
         item_result = await self.db.execute(
-            select(MarketplaceItem).where(MarketplaceItem.id == item_id)
+            select(MarketplaceItem).where(MarketplaceItem.id == item_id, self._readable())
         )
         item = item_result.scalar_one_or_none()
         if item is None:

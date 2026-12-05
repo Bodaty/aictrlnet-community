@@ -399,6 +399,7 @@ async def register_mcp_server(
             server_info=json.dumps(server_data.server_metadata) if server_data.server_metadata else None,
             oauth2_provider_id=server_data.oauth2_provider_id,  # SEP-991: OAuth2 integration
             owner_user_id=_mcp_owner_id(current_user),  # per-owner authorization
+            # The caller's tenant; with none, the session's (stamped on insert), else refused.
             tenant_id=str(get_safe_tenant_id(current_user)) if get_safe_tenant_id(current_user) else None,
             created_at=datetime.utcnow().timestamp(),
             updated_at=datetime.utcnow().timestamp()

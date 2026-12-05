@@ -237,13 +237,15 @@ class MCPServer(Base, UUIDMixin):
     # This allows Community to store the reference, Business/Enterprise to use it
     oauth2_provider_id: Mapped[Optional[str]] = mapped_column(String(36))
 
-    # Ownership for per-owner authorization. Nullable so pre-existing rows remain
-    # "shared/system" servers (visible to all, mutable only by a superuser),
-    # while newly-registered servers are stamped with their creator + tenant and
-    # are mutable by that owner (or a superuser). No FK: users live in a
+    # Ownership for per-owner authorization. A server with no owner is shared within
+    # its tenant (mutable only by a superuser); a registered server is stamped with its
+    # creator and is mutable by that owner (or a superuser). No FK: users live in a
     # different logical scope across editions.
     owner_user_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)
-    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)
+    # The tenant the server belongs to, or 'system' for the platform's own MCP transport,
+    # which every tenant reads and only admin sessions write (ac1tn2rl3s4, forced
+    # row-level security). A new row takes its writer's tenant (stamped on insert).
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
 
     created_at: Mapped[float] = mapped_column(Float, nullable=False, default=lambda: datetime.utcnow().timestamp())
     updated_at: Mapped[float] = mapped_column(Float, nullable=False, default=lambda: datetime.utcnow().timestamp(), onupdate=lambda: datetime.utcnow().timestamp())
@@ -262,6 +264,17 @@ class MCPServer(Base, UUIDMixin):
         back_populates="server",
         lazy="selectin",
     )
+
+
+def _stamp_mcp_server_tenant(mapper, connection, target):
+    """A new MCP server takes its session's tenant, else the request's, else refuses."""
+    if target.tenant_id is None:
+        from sqlalchemy.orm import object_session
+        from core.tenant_context import writer_tenant
+        target.tenant_id = writer_tenant(object_session(target))
+
+
+_sa_event.listen(MCPServer, "before_insert", _stamp_mcp_server_tenant)
 
 
 class MCPServerCapability(Base, UUIDMixin):
@@ -544,8 +557,10 @@ class ResourcePoolConfig(Base, UUIDMixin, TimestampMixin):
     """Resource pool configuration model for basic resource pooling settings."""
     
     __tablename__ = "resource_pool_configs"
-    
-    name: Mapped[str] = mapped_column(String(256), nullable=False, unique=True)
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_resource_pool_configs_tenant_name"),)
+
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)  # stamped on insert (below)
+    name: Mapped[str] = mapped_column(String(256), nullable=False)  # unique per tenant
     resource_type: Mapped[str] = mapped_column(String(50), nullable=False)
     min_size: Mapped[int] = mapped_column(Integer, default=1)
     max_size: Mapped[int] = mapped_column(Integer, default=10)
@@ -557,6 +572,17 @@ class ResourcePoolConfig(Base, UUIDMixin, TimestampMixin):
     scale_down_threshold: Mapped[float] = mapped_column(Float, default=0.2)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     config_metadata: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, name="metadata")
+
+
+def _stamp_pool_config_tenant(mapper, connection, target):
+    """A new pool config takes its session's tenant, else the request's, else refuses."""
+    if target.tenant_id is None:
+        from sqlalchemy.orm import object_session
+        from core.tenant_context import writer_tenant
+        target.tenant_id = writer_tenant(object_session(target))
+
+
+_sa_event.listen(ResourcePoolConfig, "before_insert", _stamp_pool_config_tenant)
 
 # Import IAM models
 from .iam import (

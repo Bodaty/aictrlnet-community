@@ -117,20 +117,7 @@ async def test_clear_keys_become_encrypted_credentials_and_a_second_run_changes_
         await session.rollback()
 
 
-@pytest.mark.asyncio
-async def test_a_self_hosted_default_tenant_key_becomes_the_shared_credential(loop_local_app_sessions):
-    async with loop_local_app_sessions() as session:
-        conn = await session.connection()
-        await _exec(conn, "SELECT set_config('app.is_admin', 'true', true)")
-        await _user(conn, f"u-default-{RUN}", None, superuser=True, created="2000-01-01")
-        before = await _settings(conn, "default-tenant")
-        await _exec(conn, "UPDATE tenants SET settings = CAST(:s AS json) WHERE id = 'default-tenant'",
-                    s=json.dumps({**before, "llm": {"api_key_refs": {"deepseek": RAW["e"]}}}))
-
-        await _run(conn, hosted=False)
-
-        refs = (await _settings(conn, "default-tenant"))["llm"]["api_key_refs"]
-        tenant, adapter, _, creds = await _credential(conn, refs["deepseek"])
-        assert (tenant, adapter) == (None, "deepseek")
-        assert decrypt_data(creds) == {"api_key": RAW["e"]}
-        await session.rollback()
+# The self-hosted default-tenant case (the migration stored that key with a NULL tenant, the
+# shared credential) can't run on today's schema: ac1tn2rl3s4 made adapter_configs.tenant_id NOT
+# NULL and backfills such a row ('system' if a superuser saved it, else its user's tenant). That
+# chain is rehearsed on a copy of a deployment's database before ac1tn2rl3s4 runs there.

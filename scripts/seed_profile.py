@@ -35,6 +35,20 @@ def is_minimal():
     return seed_profile() == "minimal"
 
 
+def on_cloud_run():
+    """Cloud Run sets K_SERVICE on a service and CLOUD_RUN_JOB on a job: hosted."""
+    return bool((os.environ.get("K_SERVICE") or "").strip()
+                or (os.environ.get("CLOUD_RUN_JOB") or "").strip())
+
+
+def demo_rows_allowed():
+    """False wherever demonstration rows (fabricated companies, operations data) must
+    not be written: under the minimal profile, and on hosted, which serves real
+    accounts. ENVIRONMENT is not read: a selfhosted demo box runs production with the
+    demo profile and keeps its demo rows by design (coordinator2, 4 Dec 2026)."""
+    return not is_minimal() and not on_cloud_run()
+
+
 def is_strict():
     return (os.environ.get("SEED_STRICT") or "").strip() == "1"
 

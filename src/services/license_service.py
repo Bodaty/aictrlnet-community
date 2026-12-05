@@ -248,6 +248,28 @@ class LicenseService:
             return []
     
     @staticmethod
+    async def staged_storage_bytes(
+        db: AsyncSession,
+        tenant_id: Optional[str],
+        user_id: Optional[str],
+        now: datetime,
+    ) -> int:
+        """Bytes of live staged files counted against a plan: the tenant's (its users' files), else the
+        user's, else none. Never every tenant's."""
+        from models.staged_file import StagedFile
+
+        live = or_(StagedFile.expires_at.is_(None), StagedFile.expires_at > now)
+        if tenant_id:
+            query = (select(func.sum(StagedFile.file_size))
+                     .join(User, User.id == StagedFile.user_id)
+                     .where(User.tenant_id == tenant_id, live))
+        elif user_id:
+            query = select(func.sum(StagedFile.file_size)).where(StagedFile.user_id == user_id, live)
+        else:
+            return 0
+        return int(await db.scalar(query) or 0)
+
+    @staticmethod
     async def get_usage_limits_status(
         db: AsyncSession,
         tenant_id: Optional[str] = None,
@@ -299,18 +321,7 @@ class LicenseService:
             # Storage limits — sum actual staged file sizes
             if "storage_gb" in limits:
                 try:
-                    from models.staged_file import StagedFile
-                    total_bytes = await db.scalar(
-                        select(func.sum(StagedFile.file_size)).where(
-                            and_(
-                                StagedFile.user_id == user_id if user_id else True,
-                                or_(
-                                    StagedFile.expires_at.is_(None),
-                                    StagedFile.expires_at > now
-                                )
-                            )
-                        )
-                    ) or 0
+                    total_bytes = await LicenseService.staged_storage_bytes(db, tenant_id, user_id, now)
                     current_gb = round(total_bytes / (1024 ** 3), 4)
                 except Exception as e:
                     logger.warning(f"Could not query staged file storage: {e}")

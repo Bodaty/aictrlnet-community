@@ -34,6 +34,7 @@ import jwt
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from core.config import get_settings
+from core.platform_shared_rows import is_platform_tenant
 from core.tenant_context import (
     DEFAULT_TENANT_ID,
     clear_tenant_context,
@@ -82,6 +83,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
 
             # Path 2: X-Tenant-ID override — gated by env flag + internal CIDR
             header_tenant = request.headers.get("X-Tenant-ID")
+            if is_platform_tenant(header_tenant):
+                # A request bound to 'system' would write the platform's shared rows.
+                logger.warning("Ignoring X-Tenant-ID naming the system tenant")
+                header_tenant = None
             if header_tenant and self._override_allowed(request):
                 tenant_id = header_tenant
                 override_source = "header"
@@ -95,6 +100,12 @@ class TenantMiddleware(BaseHTTPMiddleware):
 
         except Exception as e:
             logger.debug("Could not extract tenant_id, leaving it unset: %s", e)
+
+        if is_platform_tenant(tenant_id):
+            # No principal acts as 'system' (no user belongs to it): its rows are the platform's.
+            logger.warning("Ignoring a token naming the system tenant")
+            tenant_id = None
+            override_source = None
 
         # Set context for this request (None = no principal named a tenant)
         if tenant_id:

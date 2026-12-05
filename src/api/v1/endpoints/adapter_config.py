@@ -56,12 +56,34 @@ async def _require_credential_writer(db: AsyncSession, current_user: dict, tenan
         )
 
 
+async def _platform_key_writer(db: AsyncSession, current_user: dict) -> None:
+    """A platform key (tenant 'system') is every tenant's fallback: only a platform superuser writes
+    it, and on an admin session, since the tenant policy refuses 'system' rows (ac1tn2rl3s4). The
+    request's session stays admin until the request ends."""
+    from core.authz import is_superuser
+    from core.platform_shared_rows import write_as_platform
+
+    if not is_superuser(current_user):
+        raise HTTPException(status_code=403, detail="Only a platform superuser can change a platform key")
+    await write_as_platform(db)
+
+
+async def _writable(db: AsyncSession, current_user: dict, config) -> None:
+    """403 unless the caller may write this configuration; a platform key moves the session to admin."""
+    from core.platform_shared_rows import SYSTEM_TENANT
+
+    if config.tenant_id == SYSTEM_TENANT:
+        await _platform_key_writer(db, current_user)
+    else:
+        await _require_credential_writer(db, current_user, config.tenant_id)
+
+
 async def _own_config_for_write(service: "AdapterConfigService", db: AsyncSession, config_id, current_user: dict):
     """The caller's own configuration, 404 if there is none; 403 unless they may write it."""
     config = await service.get_config(config_id=config_id, user_id=current_user.get('id'))
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")
-    await _require_credential_writer(db, current_user, config.tenant_id)
+    await _writable(db, current_user, config)
     return config
 
 
@@ -115,8 +137,16 @@ async def create_adapter_config(
     _limit=Depends(enforce_adapter_limit),
 ):
     """Create a new adapter configuration."""
+    from core.platform_shared_rows import SYSTEM_TENANT
+    from core.authz import require_tenant
+
     service = AdapterConfigService(db)
-    await _require_credential_writer(db, current_user, current_user.get('tenant_id'))
+    if config_data.shared:
+        await _platform_key_writer(db, current_user)
+        tenant_id = SYSTEM_TENANT
+    else:
+        tenant_id = require_tenant(current_user)
+        await _require_credential_writer(db, current_user, tenant_id)
 
     # Verify adapter type exists in registry
     registered_types = adapter_registry.adapter_classes
@@ -134,12 +164,12 @@ async def create_adapter_config(
 
     try:
         # Create configuration. tenant_id is derived from the authenticated
-        # user (never client-supplied) so a customer's key is scoped to their
-        # org; NULL for single-tenant Community/Business → shared/free-tier key.
+        # user (never client-supplied): the caller's tenant, or 'system' for a
+        # platform key a superuser saves.
         config = await service.create_config(
             user_id=current_user.get('id'),
             config_data=config_data,
-            tenant_id=current_user.get('tenant_id'),
+            tenant_id=tenant_id,
         )
 
         # Convert to response model
@@ -279,7 +309,8 @@ async def test_adapter_config(
     
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")
-    
+    await _writable(db, current_user, config)
+
     # Test the configuration
     result = await service.test_config(
         config=config,
@@ -311,6 +342,7 @@ async def test_adapter_configs_bulk(
                 status_code=404,
                 detail=f"Configuration {config_id} not found"
             )
+        await _writable(db, current_user, config)
         configs.append(config)
     
     # Test configurations

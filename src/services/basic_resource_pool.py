@@ -72,6 +72,14 @@ class BasicResourcePool:
         return self.available_count + self.in_use_count
 
 
+def _session_tenant(db) -> str:
+    """The tenant a session's pool configs belong to: its binding, else the request's (rp1tn2rl3s4)."""
+    from core.tenant_context import get_current_tenant_id
+    info = getattr(db, "info", None)
+    bound = info.get("tenant_id") if isinstance(info, dict) else None
+    return bound or get_current_tenant_id()
+
+
 class BasicResourcePoolManager:
     """Manages pools with basic persistence."""
     
@@ -84,8 +92,9 @@ class BasicResourcePoolManager:
         if self._initialized:
             return
             
-        # Use async query
-        stmt = select(ResourcePoolConfig).where(ResourcePoolConfig.enabled == True)
+        # This session's tenant's configs only
+        stmt = select(ResourcePoolConfig).where(
+            ResourcePoolConfig.tenant_id == _session_tenant(db), ResourcePoolConfig.enabled == True)
         result = await db.execute(stmt)
         configs = result.scalars().all()
         
@@ -143,8 +152,8 @@ class BasicResourcePoolService:
         limit: int = 100
     ) -> List[ResourcePoolConfig]:
         """List resource pool configurations."""
-        stmt = select(ResourcePoolConfig)
-        
+        stmt = select(ResourcePoolConfig).where(ResourcePoolConfig.tenant_id == _session_tenant(self.db))
+
         if resource_type:
             stmt = stmt.where(ResourcePoolConfig.resource_type == resource_type)
         if is_active is not None:
@@ -157,14 +166,16 @@ class BasicResourcePoolService:
     
     async def get_config(self, config_id: str) -> Optional[ResourcePoolConfig]:
         """Get a specific resource pool configuration."""
-        stmt = select(ResourcePoolConfig).where(ResourcePoolConfig.id == config_id)
+        stmt = select(ResourcePoolConfig).where(
+            ResourcePoolConfig.id == config_id, ResourcePoolConfig.tenant_id == _session_tenant(self.db))
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
     
     async def create_config(self, config_data: ResourcePoolConfigCreate) -> ResourcePoolConfig:
         """Create a new resource pool configuration."""
-        # Check if name already exists
-        stmt = select(ResourcePoolConfig).where(ResourcePoolConfig.name == config_data.name)
+        # A config name is unique within its tenant
+        stmt = select(ResourcePoolConfig).where(
+            ResourcePoolConfig.tenant_id == _session_tenant(self.db), ResourcePoolConfig.name == config_data.name)
         result = await self.db.execute(stmt)
         if result.scalar_one_or_none():
             raise ValidationError(f"Pool configuration with name '{config_data.name}' already exists")

@@ -1,6 +1,6 @@
 """User Adapter Configuration model for storing user-specific adapter settings."""
 
-from sqlalchemy import Column, String, JSON, Boolean, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, String, JSON, Boolean, DateTime, ForeignKey, UniqueConstraint, event
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -33,11 +33,11 @@ class UserAdapterConfig(Base):
     # Adapter reference (to registry type, not DB)
     adapter_type = Column(String(100), nullable=False, index=True)
 
-    # Tenant (org) scoping for per-org adapter credentials (GEO Phase B2).
-    # Nullable: legacy/global rows and the default-tenant Bodaty free-tier path
-    # (which falls back to the env key) leave this null. Resolved via
+    # The tenant whose credential this is (default-tenant included), or 'system' for a
+    # platform key every tenant falls back to, which only a platform superuser saves on an
+    # admin session (ac1tn2rl3s4, forced row-level security). Resolved via
     # get_adapter_credentials_for_tenant(adapter_type, tenant_id).
-    tenant_id = Column(String(36), nullable=True, index=True)
+    tenant_id = Column(String(36), nullable=False, index=True)
 
     # User's custom name for this configuration
     name = Column(String(255), nullable=True)
@@ -95,3 +95,15 @@ class UserAdapterConfig(Base):
         data["credentials"] = self.credentials  # Should be decrypted by service layer
         data["settings"] = self.settings
         return data
+
+
+def _stamp_writer_tenant(mapper, connection, target):
+    """A new configuration takes its session's tenant, else the request's, else refuses (row-level
+    security then checks it). A platform key is given 'system' by its writer."""
+    if target.tenant_id is None:
+        from sqlalchemy.orm import object_session
+        from core.tenant_context import writer_tenant
+        target.tenant_id = writer_tenant(object_session(target))
+
+
+event.listen(UserAdapterConfig, "before_insert", _stamp_writer_tenant)

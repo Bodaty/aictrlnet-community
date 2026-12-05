@@ -661,14 +661,11 @@ class LicenseEnforcer:
                 return await self.db.scalar(query) or 0
 
             elif limit_type == LimitType.ADAPTERS and plan_limits_on():
-                # The tenant's saved adapter configurations; rows written
-                # before configs carried a tenant follow their user's tenant.
+                # The tenant's saved adapter configurations: every row carries
+                # its tenant (ac1tn2rl3s4); platform ('system') keys count for none.
                 from models.adapter_config import UserAdapterConfig
-                from models.user import User
                 query = (select(func.count(UserAdapterConfig.id))
-                         .select_from(UserAdapterConfig)
-                         .outerjoin(User, User.id == UserAdapterConfig.user_id)
-                         .where(func.coalesce(UserAdapterConfig.tenant_id, User.tenant_id) == tenant_id))
+                         .where(UserAdapterConfig.tenant_id == tenant_id))
                 return await self.db.scalar(query) or 0
             elif limit_type == LimitType.ADAPTERS:
                 from models.community_complete import Adapter
@@ -717,10 +714,17 @@ class LicenseEnforcer:
                 return storage_bytes // (1024 * 1024)  # Convert bytes to MB
 
             elif limit_type == LimitType.SESSIONS:
-                # Count active bridge sessions as a proxy for sessions
-                from models.community_complete import BridgeConnection
-                query = select(func.count(BridgeConnection.id)).where(
-                    BridgeConnection.status == "active"
+                # The tenant's live conversation sessions: its users' sessions not ended and active in
+                # the last 24 hours (sessions are rarely ended, so "not ended" alone reads high). Bridge
+                # connections were counted here, every tenant's, though they are the platform operator's.
+                if not tenant_id:
+                    return 0
+                from models.conversation import ConversationSession
+                from models.user import User
+                query = select(func.count(ConversationSession.id)).where(
+                    ConversationSession.ended_at.is_(None),
+                    ConversationSession.last_activity >= datetime.utcnow() - timedelta(hours=24),
+                    ConversationSession.user_id.in_(select(User.id).where(User.tenant_id == tenant_id)),
                 )
                 return await self.db.scalar(query) or 0
 

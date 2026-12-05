@@ -86,6 +86,22 @@ def resolve_templates(value: Any, context: Dict[str, Any], allow_env: bool = Tru
 _DEFAULT_TENANT = "default-tenant"
 
 
+def _scope_credential_session(session, tenant_id: Optional[str], user_id: Optional[str]) -> None:
+    """Let a credential lookup see the rows its own filter names, under forced row-level security.
+
+    A lookup by tenant reads as that tenant. A lookup by user (a row the user saved themselves,
+    whatever tenant it carries) reads on an admin session: its query matches ``user_id`` exactly,
+    so it never returns another user's row, and the running task's tenant may not be the user's
+    (an unattended run).
+    """
+    from core.database import bind_session_tenant
+
+    if tenant_id and tenant_id != _DEFAULT_TENANT:
+        bind_session_tenant(session, tenant_id)
+    elif user_id and user_id != "system":
+        session.info["is_admin"] = True
+
+
 def _shared_tenant_is_many_customers() -> bool:
     """True on the hosted service, where the default tenant holds every self-signup."""
     from core.config import get_deployment_type
@@ -98,23 +114,22 @@ async def get_adapter_credentials_for_tenant(
     """Resolve adapter credentials scoped to a tenant (GEO Phase B2 tiered model).
 
     Resolution order:
-      1. The org's own row (``tenant_id`` matches a real tenant) — their key,
-         their billing.
-      2. A shared/global row (``tenant_id IS NULL`` — the Bodaty free-tier key).
+      1. The org's own row (``tenant_id`` matches the tenant) — their key,
+         their billing. On a self-hosted install the default tenant is the one
+         organisation, so a default-tenant row is its own.
+      2. The platform's shared row (``tenant_id = 'system'``, saved by a platform
+         superuser, ac1tn2rl3s4 — the Bodaty free-tier key).
       3. ``None`` — the adapter falls back to its env key (e.g. PERPLEXITY_API_KEY).
 
-    It never returns another tenant's row:
-    step 2 matches NULL explicitly, not "any tenant", so there is no cross-tenant
-    credential leak. Falls back gracefully (returns None) on any error.
+    It never returns another tenant's row: each step matches one tenant id, and
+    forced row-level security hides every other. Falls back gracefully (returns
+    None) on any error.
 
-    On the hosted service every self-signup shares the default tenant, so the
-    shared row of step 2 is some other customer's saved key. There, a
+    On the hosted service every self-signup shares the default tenant, so a
+    default-tenant row is some other customer's saved key. There, a
     default-tenant caller resolves only rows ``user_id`` saved itself (the
     running user, or the workflow owner for unattended runs), with no shared
-    fallback. Self-hosted installs, where the default tenant is the one
-    organisation, keep the shared row. A hosted caller in a tenant of its own falls
-    back only to a NULL-tenant row a platform administrator saved: every other NULL
-    or "default-tenant" row there is a customer's own key.
+    fallback.
     """
     if (not tenant_id or tenant_id == _DEFAULT_TENANT) and _shared_tenant_is_many_customers():
         if not user_id or user_id == "system":
@@ -151,35 +166,25 @@ async def get_adapter_credentials_for_tenant(
                 return decrypt_data(config.credentials)
             return None
 
-        async with get_session_maker()() as session:
-            if tenant_id and tenant_id != _DEFAULT_TENANT:
-                creds = await _load(session, UserAdapterConfig.tenant_id == tenant_id)
-                if creds:
-                    logger.info(
-                        f"Loaded tenant '{tenant_id}' credentials for adapter '{adapter_type}'"
-                    )
-                    return creds
-            # Shared / free-tier row, never another org's. Rows saved on
-            # single-tenant deployments before tenant normalization carry the
-            # literal "default-tenant" — treat those as shared too so
-            # existing saved keys keep working without a data migration.
-            shared = (UserAdapterConfig.tenant_id.is_(None)) | (UserAdapterConfig.tenant_id == _DEFAULT_TENANT)
-            if _shared_tenant_is_many_customers():
-                # On the hosted service a NULL or "default-tenant" row is a customer's own
-                # key: the adapter-config service stores every default-tenant user's row
-                # with a NULL tenant. Only a row a platform administrator saved is the
-                # platform's shared key.
-                # The administrators are read on an admin session: under row-level
-                # security this session sees only its own tenant's users.
-                from models.user import User
+        from core.database import bind_session_tenant
+        from core.platform_shared_rows import SYSTEM_TENANT
 
-                async with get_session_maker()() as admin:
-                    admin.info["is_admin"] = True
-                    platform_admins = (await admin.execute(
-                        select(User.id).where(User.is_superuser.is_(True)))).scalars().all()
-                shared = (UserAdapterConfig.tenant_id.is_(None)) & UserAdapterConfig.user_id.in_(
-                    [str(u) for u in platform_admins])
-            creds = await _load(session, shared)
+        async with get_session_maker()() as session:
+            # Read as the tenant asked about, whoever's task this is (a background run's
+            # context may name another tenant); its own rows and the platform's are visible.
+            own_tenant = tenant_id or _DEFAULT_TENANT
+            bind_session_tenant(session, own_tenant)
+            # 1. The tenant's own key. On a self-hosted install the default tenant is the one
+            # organisation, so its rows are its own too.
+            creds = await _load(session, UserAdapterConfig.tenant_id == own_tenant)
+            if creds:
+                logger.info(
+                    f"Loaded tenant '{own_tenant}' credentials for adapter '{adapter_type}'"
+                )
+                return creds
+            # 2. The platform's shared key: a 'system' row, which only a platform superuser
+            # saves (ac1tn2rl3s4), never another tenant's.
+            creds = await _load(session, UserAdapterConfig.tenant_id == SYSTEM_TENANT)
             if creds:
                 logger.info(
                     f"Loaded shared (free-tier) credentials for adapter '{adapter_type}'"
@@ -218,6 +223,7 @@ async def get_tenant_secret(
     else:
         return None
     async with get_session_maker()() as session:
+        _scope_credential_session(session, tenant_id, user_id)
         config = (await session.execute(
             select(UserAdapterConfig).where(
                 UserAdapterConfig.adapter_type == adapter_type,
@@ -244,6 +250,7 @@ async def tenant_has_own_adapter_credentials(adapter_type: str, tenant_id: Optio
         from models.adapter_config import UserAdapterConfig
 
         async with get_session_maker()() as session:
+            _scope_credential_session(session, tenant_id, None)
             row = (await session.execute(
                 select(UserAdapterConfig.id).where(
                     UserAdapterConfig.adapter_type == adapter_type,
@@ -279,6 +286,7 @@ async def get_adapter_credentials_for_user(
         from sqlalchemy import select
 
         async with get_session_maker()() as session:
+            _scope_credential_session(session, None, user_id)
             query = (
                 select(UserAdapterConfig)
                 .where(

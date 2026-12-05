@@ -27,19 +27,12 @@ ORG_KEY_LOOKUP_FAILED = FailureCounter(
     "Organisation LLM key lookups that errored; the call ran on the platform's key")
 
 
-def credential_tenant(tenant_id: Optional[str]) -> Optional[str]:
-    """The ``adapter_configs.tenant_id`` an organisation's credential is stored under: NULL for
-    the default tenant, as the adapter-config service stores it."""
-    return None if not tenant_id or tenant_id == DEFAULT_TENANT_ID else tenant_id
-
-
 def own_credential_filter(tenant_id: Optional[str]):
+    """The organisation's own credentials: rows stored under its tenant (default-tenant for the
+    default tenant). A platform ('system') row is never an organisation's own key."""
     from models.adapter_config import UserAdapterConfig
 
-    stored = credential_tenant(tenant_id)
-    if stored is None:
-        return (UserAdapterConfig.tenant_id.is_(None)) | (UserAdapterConfig.tenant_id == DEFAULT_TENANT_ID)
-    return UserAdapterConfig.tenant_id == stored
+    return UserAdapterConfig.tenant_id == (tenant_id or DEFAULT_TENANT_ID)
 
 
 async def own_key_credential(db, tenant_id: Optional[str], provider: str, ref: Any):

@@ -4,10 +4,11 @@ covers: geo-phase-b2 tenant-credentials no-cross-tenant-leak
 
 get_adapter_credentials_for_tenant must resolve:
   1. the executing org's own key,
-  2. else the shared/free-tier row (tenant_id IS NULL),
+  2. else the platform's shared/free-tier row (tenant_id 'system', ac1tn2rl3s4),
   3. else None (adapter falls back to its env key),
-and must NEVER return another tenant's key. This test seeds rows directly,
-exercises each path, and asserts no cross-tenant leak.
+and must NEVER return another tenant's key. This test seeds rows directly (on
+an admin session: forced row-level security refuses writing another tenant's
+row or 'system'), exercises each path, and asserts no cross-tenant leak.
 """
 import uuid
 
@@ -34,6 +35,7 @@ async def _a_user_id():
 async def _seed(tenant_id, api_key, name):
     user_id = await _a_user_id()
     async with get_session_maker()() as s:
+        s.info["is_admin"] = True
         s.add(UserAdapterConfig(
             user_id=user_id,
             tenant_id=tenant_id,
@@ -47,6 +49,7 @@ async def _seed(tenant_id, api_key, name):
 
 async def _cleanup():
     async with get_session_maker()() as s:
+        s.info["is_admin"] = True
         await s.execute(delete(UserAdapterConfig).where(UserAdapterConfig.adapter_type == ENGINE))
         await s.commit()
 
@@ -55,7 +58,7 @@ async def _cleanup():
 async def seeded():
     await _cleanup()
     await _seed("org-a", "A-key", "orgA")
-    await _seed(None, "shared-key", "shared")
+    await _seed("system", "shared-key", "shared")
     yield
     await _cleanup()
 
@@ -68,7 +71,7 @@ async def test_org_gets_its_own_key(seeded):
 
 @pytest.mark.asyncio
 async def test_org_without_key_falls_back_to_shared(seeded):
-    # org-b has no row of its own -> shared/free-tier (NULL) row, NOT org-a's.
+    # org-b has no row of its own -> the platform's shared/free-tier ('system') row, NOT org-a's.
     creds = await get_adapter_credentials_for_tenant(ENGINE, "org-b")
     assert creds == {"api_key": "shared-key"}
 

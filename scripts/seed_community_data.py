@@ -722,9 +722,11 @@ async def seed_resource_pool_configs(session):
     
     created_count = 0
     for pool_data in pools_data:
-        # Check if pool exists
+        # The platform's default configs belong to default-tenant (configs are per tenant, rp1tn2rl3s4)
+        pool_data["tenant_id"] = "default-tenant"
         result = await session.execute(
             select(ResourcePoolConfig).where(
+                ResourcePoolConfig.tenant_id == pool_data["tenant_id"],
                 ResourcePoolConfig.name == pool_data["name"]
             )
         )

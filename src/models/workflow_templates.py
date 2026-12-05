@@ -72,6 +72,47 @@ class WorkflowTemplate(Base):
     permissions = relationship("WorkflowTemplatePermission", back_populates="template", cascade="all, delete-orphan")
     usage_history = relationship("WorkflowTemplateUsage", back_populates="template")
     reviews = relationship("WorkflowTemplateReview", back_populates="template", cascade="all, delete-orphan")
+
+    @classmethod
+    def visible_to(cls, user_id):
+        """The templates a user may open: public and system ones, their own, and those shared with them
+        (the same rule as WorkflowTemplateService._can_access_template). With no user, public and system
+        ones only."""
+        from sqlalchemy import or_, select
+
+        shared_or_public = [cls.is_public == True, cls.is_system == True]  # noqa: E712
+        if not user_id:
+            return or_(*shared_or_public)
+        shared = select(WorkflowTemplatePermission.template_id).where(
+            WorkflowTemplatePermission.user_id == str(user_id),
+            WorkflowTemplatePermission.permission.in_(["view", "use", "edit", "delete"]),
+        )
+        return or_(*shared_or_public, cls.owner_id == str(user_id), cls.id.in_(shared))
+
+    @classmethod
+    def visible_in_tenant(cls, tenant_id):
+        """For a reader that knows the caller's tenant but not the user (discovery): public and system
+        templates, and those owned by a user of that tenant. With no tenant, public and system ones only.
+        Never another tenant's private ones."""
+        from sqlalchemy import or_, select
+        from models.user import User
+
+        shared = [cls.is_public == True, cls.is_system == True]  # noqa: E712
+        if not tenant_id:
+            return or_(*shared)
+        own_owners = select(User.id).where(User.tenant_id == tenant_id)
+        return or_(*shared, cls.owner_id.in_(own_owners))
+
+    @classmethod
+    def visible_in_session(cls, session):
+        """visible_in_tenant for the tenant bound to the session or request, if any."""
+        from core.tenant_context import WriterTenantUnbound, writer_tenant
+
+        try:
+            tenant_id = writer_tenant(session)
+        except WriterTenantUnbound:
+            tenant_id = None
+        return cls.visible_in_tenant(tenant_id)
     
     # Indexes
     __table_args__ = (
@@ -139,6 +180,20 @@ class WorkflowTemplateUsage(Base):
     # Relationships
     template = relationship("WorkflowTemplate", back_populates="usage_history")
     user = relationship("User")
+
+    @classmethod
+    def in_session_tenant(cls, session):
+        """Uses by the tenant bound to the session or request: rows whose user is in that tenant. With no
+        tenant, none. A shared template's use by other tenants is theirs to count, not the caller's."""
+        from sqlalchemy import false, select
+        from core.tenant_context import WriterTenantUnbound, writer_tenant
+        from models.user import User
+
+        try:
+            tenant_id = writer_tenant(session)
+        except WriterTenantUnbound:
+            return false()
+        return cls.user_id.in_(select(User.id).where(User.tenant_id == tenant_id))
     # workflow relationship removed - no foreign key constraint
     
     # Indexes
