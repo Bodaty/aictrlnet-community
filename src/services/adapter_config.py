@@ -20,6 +20,7 @@ from schemas.adapter_config import (
 from adapters.registry import adapter_registry
 from adapters.models import AdapterConfig, AdapterCategory
 from core.crypto import encrypt_data, decrypt_data
+from core.ssrf import SSRFError, check_user_destinations
 
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,10 @@ class AdapterConfigService:
         an admin session). Under forced row-level security (ac1tn2rl3s4) a row
         with no tenant would be refused.
         """
+        # A host the user typed (base_url, instance_url, endpoint, host, ...) must be one
+        # the server may reach (core/ssrf.py); raises SSRFError before anything is stored.
+        check_user_destinations(config_data.credentials, config_data.settings)
+
         # Encrypt credentials if provided
         encrypted_credentials = None
         if config_data.credentials:
@@ -154,10 +159,12 @@ class AdapterConfigService:
             for key, value in update_data.credentials.items():
                 if value not in (None, ""):
                     merged[key] = value
+            check_user_destinations(merged, update_data.settings if update_data.settings is not None else config.settings)
             config.credentials = encrypt_data(merged)
             config.test_status = "untested"  # Reset test status
         
         if update_data.settings is not None:
+            check_user_destinations(update_data.settings)
             config.settings = update_data.settings
         
         if update_data.enabled is not None:
@@ -202,6 +209,8 @@ class AdapterConfigService:
             credentials = {}
             if config.credentials:
                 credentials = decrypt_data(config.credentials)
+            # A row saved before hosts were checked is checked before anything is dialled.
+            check_user_destinations(credentials, config.settings)
 
             # Create test adapter instance
             adapter_config = AdapterConfig(
@@ -243,6 +252,9 @@ class AdapterConfigService:
                 status = TestStatus.FAILED
                 message = "Failed to create adapter instance"
 
+        except SSRFError as e:
+            status = TestStatus.FAILED
+            message = f"Destination not allowed: {e}"
         except asyncio.TimeoutError:
             status = TestStatus.FAILED
             message = f"Test timed out after {timeout} seconds"

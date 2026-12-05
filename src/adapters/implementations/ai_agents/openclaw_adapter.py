@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from adapters.agentic_ai_adapter import AgenticAIAdapter
 from adapters.models import AdapterCapability, AdapterCategory, AdapterConfig, Edition
 from core.error_refs import log_failure
+from core.ssrf import pin_user_client, validate_user_destination
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,10 @@ class OpenClawAdapter(AgenticAIAdapter):
         self.gateway_url = config.base_url or config.custom_config.get("gateway_url")
         self.discovery_only = config.custom_config.get("discovery_only", False)
         self._http_client = None
+        # A gateway_url from a user's settings reaches only a checked address (core/ssrf.py).
+        self._user_supplied_url = not config.base_url and bool(self.gateway_url)
+        if self._user_supplied_url and not self.discovery_only:
+            validate_user_destination(self.gateway_url)
 
     # ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -57,10 +62,12 @@ class OpenClawAdapter(AgenticAIAdapter):
             try:
                 import httpx
 
-                self._http_client = httpx.AsyncClient(
+                client = httpx.AsyncClient(
                     base_url=self.gateway_url,
+                    follow_redirects=False,
                     timeout=self.config.timeout_seconds,
                 )
+                self._http_client = pin_user_client(client) if self._user_supplied_url else client
                 logger.info(f"OpenClaw adapter connected to {self.gateway_url}")
             except ImportError:
                 logger.warning("httpx not available — OpenClaw adapter in discovery-only mode")

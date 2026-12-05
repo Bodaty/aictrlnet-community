@@ -21,6 +21,7 @@ from adapters.tool_calling import (
 )
 from events.event_bus import event_bus
 from core.error_refs import log_failure
+from core.ssrf import pin_user_client, validate_user_destination
 
 
 logger = logging.getLogger(__name__)
@@ -81,9 +82,16 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
         
         # Ollama API configuration
         self.base_url = config.base_url or config.credentials.get("base_url", "http://localhost:11434")
+        # The operator's URL (config.base_url, or the default) is trusted; one from a user's
+        # credentials reaches only a checked address (core/ssrf.py).
+        self._user_supplied_url = not config.base_url and bool(config.credentials.get("base_url"))
+        if self._user_supplied_url:  # as typed, and below as rewritten
+            validate_user_destination(self.base_url)
         # Try host.docker.internal if in Docker environment
         if "localhost" in self.base_url and not self.discovery_only:
             self.base_url = self.base_url.replace("localhost", "host.docker.internal")
+        if self._user_supplied_url:
+            validate_user_destination(self.base_url)
         self.timeout = config.timeout_seconds or 300.0  # Longer timeout for local models
         self._assert_phi_egress_allowed()
     
@@ -93,16 +101,16 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
         if self.discovery_only:
             logger.info("Ollama adapter initialized in discovery-only mode")
             # Still create client for potential connection attempts
-            self.client = httpx.AsyncClient(
+            self.client = self._pin(httpx.AsyncClient(
                 base_url=self.base_url,
                 follow_redirects=False,
                 timeout=5.0,  # Short timeout for discovery
                 limits=httpx.Limits(max_keepalive_connections=1, max_connections=2)
-            )
+            ))
             return
         
         # Create HTTP client
-        self.client = httpx.AsyncClient(
+        self.client = self._pin(httpx.AsyncClient(
             base_url=self.base_url,
             follow_redirects=False,
             timeout=self.timeout,
@@ -111,7 +119,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
                 max_connections=10,
                 keepalive_expiry=30.0
             )
-        )
+        ))
         
         # Test connection
         try:
@@ -773,7 +781,12 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
 
         await with_request_options(
             self.base_url, payload, keep_alive=conversation_keep_alive() if keep_warm else None,
+            user_supplied=self._user_supplied_url,
         )
+
+    def _pin(self, client: httpx.AsyncClient) -> httpx.AsyncClient:
+        """A client for a user's own server connects only to a checked address."""
+        return pin_user_client(client) if self._user_supplied_url else client
 
     async def chat_with_tools(self, request: ToolCallingRequest) -> ToolCallingResponse:
         """Execute tool-augmented chat via Ollama's native tool calling API."""
@@ -823,11 +836,11 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
         # Use existing client or create a temporary one
         client = self.client
         if client is None:
-            client = httpx.AsyncClient(
+            client = self._pin(httpx.AsyncClient(
                 base_url=self.base_url,
                 follow_redirects=False,
                 timeout=self.timeout,
-            )
+            ))
 
         try:
             response = await client.post("/api/chat", json=payload)
@@ -931,7 +944,7 @@ class OllamaAdapter(BaseAdapter, ToolCallingMixin):
 
         client = self.client
         if client is None:
-            client = httpx.AsyncClient(base_url=self.base_url, follow_redirects=False, timeout=self.timeout)
+            client = self._pin(httpx.AsyncClient(base_url=self.base_url, follow_redirects=False, timeout=self.timeout))
 
         try:
             accumulated_text = ""

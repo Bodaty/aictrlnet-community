@@ -4,6 +4,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 import httpx
+
+from core.ssrf import pin_user_client, validate_user_destination
 from datetime import datetime
 import json
 
@@ -281,8 +283,10 @@ class SlackAdapter(BaseAdapter):
                 if param in request.parameters:
                     data[param] = request.parameters[param]
             
-            # Use a new client for webhook (different base URL)
-            async with httpx.AsyncClient() as webhook_client:
+            # Use a new client for webhook (different base URL). The URL is the user's:
+            # a checked address only, no redirect followed (core/ssrf.py).
+            validate_user_destination(self.webhook_url)
+            async with pin_user_client(httpx.AsyncClient(follow_redirects=False)) as webhook_client:
                 response = await webhook_client.post(
                     self.webhook_url,
                     json=data,

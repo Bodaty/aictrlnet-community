@@ -4593,6 +4593,13 @@ async def _handle_register_mcp_server(
         raise ToolExecutionError(
             f"register_mcp_server requires a url for '{transport}' transport"
         )
+    # Checked when stored, as the MCP server API does; the client checks it again at send.
+    from core.ssrf import SSRFError, validate_outbound_url
+
+    try:
+        validate_outbound_url(url)
+    except SSRFError as e:
+        raise ToolExecutionError(f"MCP server url not allowed: {e}")
 
     try:
         await db.execute(

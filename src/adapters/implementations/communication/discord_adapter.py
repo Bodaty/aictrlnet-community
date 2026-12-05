@@ -4,6 +4,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Union
 import httpx
+
+from core.ssrf import pin_user_client, validate_user_destination
 import json
 from datetime import datetime, timedelta
 import base64
@@ -650,12 +652,15 @@ class DiscordAdapter(BaseAdapter):
             if "thread_id" in request.parameters:
                 params["thread_id"] = request.parameters["thread_id"]
             
-            # Send webhook
-            response = await self.client.post(
-                webhook_url,
-                json=payload,
-                params=params
-            )
+            # Send webhook. The URL is the user's: a checked address only, no redirect
+            # followed, and never the bot token's client (core/ssrf.py).
+            validate_user_destination(webhook_url)
+            async with pin_user_client(httpx.AsyncClient(timeout=30.0, follow_redirects=False)) as hook_client:
+                response = await hook_client.post(
+                    webhook_url,
+                    json=payload,
+                    params=params
+                )
             
             response.raise_for_status()
             

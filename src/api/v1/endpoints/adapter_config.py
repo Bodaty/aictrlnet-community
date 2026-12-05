@@ -12,6 +12,7 @@ from core.database import get_db
 from core.dependencies import get_edition, get_current_user_safe
 from core.security import get_current_active_user
 from core.enforcement_dependency import enforce_adapter_limit
+from core.ssrf import SSRFError
 from models.adapter_config import UserAdapterConfig
 from schemas.adapter_config import (
     AdapterConfigCreate,
@@ -182,6 +183,8 @@ async def create_adapter_config(
 
         return AdapterConfigResponse(**config_dict)
 
+    except SSRFError as e:
+        raise HTTPException(status_code=400, detail=f"Destination not allowed: {e}")
     except Exception as e:
         logger.error(f"Failed to create adapter config: {e}")
         raise HTTPException(
@@ -251,11 +254,14 @@ async def update_adapter_config(
     service = AdapterConfigService(db)
     await _own_config_for_write(service, db, config_id, current_user)
 
-    config = await service.update_config(
-        config_id=config_id,
-        user_id=current_user.get('id'),
-        update_data=update_data
-    )
+    try:
+        config = await service.update_config(
+            config_id=config_id,
+            user_id=current_user.get('id'),
+            update_data=update_data
+        )
+    except SSRFError as e:
+        raise HTTPException(status_code=400, detail=f"Destination not allowed: {e}")
 
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")

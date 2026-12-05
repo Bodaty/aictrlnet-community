@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 import httpx
 
+from core.ssrf import pin_user_client, validate_user_destination
+
 from adapters.base_adapter import BaseAdapter
 from adapters.models import (
     AdapterCapability, AdapterRequest, AdapterResponse,
@@ -61,6 +63,11 @@ class PerplexityAdapter(BaseAdapter):
             or DEFAULT_BASE_URL
         )
         self.base_url = raw.rstrip("/")
+        # A base_url from a user's credentials reaches only a checked address (core/ssrf.py);
+        # the operator's (config.base_url, env, default) is trusted.
+        self._user_supplied_url = not config.base_url and bool(config.credentials.get("base_url"))
+        if self._user_supplied_url:
+            validate_user_destination(self.base_url)
         self._assert_phi_egress_allowed()
 
         self.api_key = (
@@ -82,8 +89,9 @@ class PerplexityAdapter(BaseAdapter):
         return headers
 
     async def initialize(self) -> None:
-        self.client = httpx.AsyncClient(
+        client = httpx.AsyncClient(
             base_url=self.base_url,
+            follow_redirects=False,
             headers=self._build_headers(),
             timeout=self.timeout,
             limits=httpx.Limits(
@@ -92,6 +100,7 @@ class PerplexityAdapter(BaseAdapter):
                 keepalive_expiry=30.0,
             ),
         )
+        self.client = pin_user_client(client) if self._user_supplied_url else client
         if not self.api_key:
             # Don't fabricate success — surface the misconfiguration. The
             # request will fail loud (401) rather than silently return nothing.

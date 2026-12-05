@@ -4,6 +4,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 import aiosmtplib
+
+from core.ssrf import check_user_host
 import httpx
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -52,6 +54,12 @@ class EmailAdapter(BaseAdapter):
         self.provider = creds.get("provider", "smtp")
         self.sendgrid_api_key = creds.get("api_key") or config.api_key
         
+        # An smtp_host other than the deployment's own SMTP_HOST (a user's adapter config, a
+        # channel binding's credentials) must be one the server may reach (core/ssrf.py).
+        self._user_supplied_host = self._is_user_host(creds.get("smtp_host"))
+        if self._user_supplied_host and not self.discovery_only and self.provider != "sendgrid":
+            self._check_smtp_host()
+
         # Skip validation in discovery mode
         if not self.discovery_only:
             if self.provider == "sendgrid":
@@ -60,6 +68,22 @@ class EmailAdapter(BaseAdapter):
             elif not self.smtp_username or not self.smtp_password:
                 raise ValueError("SMTP username and password are required")
     
+    @staticmethod
+    def _is_user_host(host: Optional[str]) -> bool:
+        if not host:
+            return False
+        import core.config
+
+        operator_host = (getattr(core.config.get_settings(), "SMTP_HOST", "") or "").strip().lower()
+        return host.strip().lower() != operator_host
+
+    def _check_smtp_host(self) -> None:
+        """Checked again before every connection, so a DNS answer that changes after the
+        first check is caught. aiosmtplib can't dial a pinned address and still verify
+        TLS for the name, so a change between this check and the connect is not."""
+        if self._user_supplied_host:
+            check_user_host(self.smtp_host, int(self.smtp_port or 0))
+
     async def initialize(self) -> None:
         """Initialize the email adapter."""
         # Skip initialization in discovery mode
@@ -73,6 +97,7 @@ class EmailAdapter(BaseAdapter):
         
         # Test SMTP connection
         try:
+            self._check_smtp_host()
             async with aiosmtplib.SMTP(
                 hostname=self.smtp_host,
                 port=self.smtp_port,
@@ -312,6 +337,7 @@ class EmailAdapter(BaseAdapter):
             # Send email
             all_recipients = to_addresses + cc_addresses + bcc_addresses
             
+            self._check_smtp_host()
             async with aiosmtplib.SMTP(
                 hostname=self.smtp_host,
                 port=self.smtp_port,
@@ -535,6 +561,7 @@ class EmailAdapter(BaseAdapter):
     async def _perform_health_check(self) -> Dict[str, Any]:
         """Perform email adapter health check."""
         try:
+            self._check_smtp_host()
             async with aiosmtplib.SMTP(
                 hostname=self.smtp_host,
                 port=self.smtp_port,

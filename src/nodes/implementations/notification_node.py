@@ -630,7 +630,10 @@ class NotificationNode(BaseNode):
         headers = {"Content-Type": "application/json"}
         headers.update(self.config.parameters.get("webhook_headers", {}))
 
-        async with httpx.AsyncClient(timeout=30) as client:
+        from core.ssrf import pin_outbound_client
+
+        # Recipient URLs are checked below, and the client dials only checked addresses.
+        async with pin_outbound_client(httpx.AsyncClient(timeout=30, follow_redirects=False)) as client:
             for url in urls:
                 payload = {
                     "notification": {

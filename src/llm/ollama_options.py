@@ -84,7 +84,7 @@ def _ps_name(model: str) -> str:
     return model if ":" in model else f"{model}:latest"
 
 
-async def _loaded_contexts(base_url: str) -> Dict[str, int]:
+async def _loaded_contexts(base_url: str, user_supplied: bool = False) -> Dict[str, int]:
     """Models Ollama has loaded and their context length (`/api/ps`), cached briefly."""
     now = time.monotonic()
     cached = _ps_cache.get(base_url)
@@ -92,7 +92,12 @@ async def _loaded_contexts(base_url: str) -> Dict[str, int]:
         return cached[1]
     loaded: Dict[str, int] = {}
     try:
-        async with httpx.AsyncClient(base_url=base_url, timeout=2.0) as client:
+        client = httpx.AsyncClient(base_url=base_url, timeout=2.0, follow_redirects=False)
+        if user_supplied:  # a user's own server: a checked address only (core/ssrf.py)
+            from core.ssrf import pin_user_client
+
+            client = pin_user_client(client)
+        async with client:
             response = await client.get("/api/ps")
             if response.status_code == 200:
                 for model in response.json().get("models", []):
@@ -106,13 +111,15 @@ async def _loaded_contexts(base_url: str) -> Dict[str, int]:
 
 async def request_options(
     base_url: str, model: str, prompt_chars: int, num_predict: int,
-    options: Optional[Dict[str, Any]] = None,
+    options: Optional[Dict[str, Any]] = None, user_supplied: bool = False,
 ) -> Dict[str, Any]:
     """`options` with `num_ctx` for one Ollama request (a caller's own `num_ctx` wins)."""
     merged = dict(options or {})
     if "num_ctx" not in merged:
         size = size_for(estimate_tokens(prompt_chars, num_predict))
-        loaded = (await _loaded_contexts(base_url)).get(_ps_name(model))
+        contexts = await (_loaded_contexts(base_url, user_supplied=True) if user_supplied
+                          else _loaded_contexts(base_url))
+        loaded = contexts.get(_ps_name(model))
         # Reuse a larger loaded context (within the cap) rather than shrink it.
         if loaded and size < loaded <= num_ctx_ceiling():
             size = loaded
@@ -122,6 +129,7 @@ async def request_options(
 
 async def with_request_options(
     base_url: str, payload: Dict[str, Any], keep_alive: Optional[str] = None,
+    user_supplied: bool = False,
 ) -> Dict[str, Any]:
     """Add `options.num_ctx` (and `keep_alive` when asked, unless the caller set one)
     to a raw Ollama request payload."""
@@ -130,7 +138,7 @@ async def with_request_options(
     options = payload.get("options") or {}
     payload["options"] = await request_options(
         base_url, payload.get("model", ""), len(json.dumps(payload, default=str)),
-        options.get("num_predict") or 2000, options,
+        options.get("num_predict") or 2000, options, user_supplied=user_supplied,
     )
     if keep_alive is not None and "keep_alive" not in payload:
         payload["keep_alive"] = keep_alive

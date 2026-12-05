@@ -553,9 +553,9 @@ class PlatformWebhookService:
         
         # Attempt delivery
         try:
-            from core.ssrf import validate_outbound_url
+            from core.ssrf import pin_aiohttp_connector, validate_outbound_url
             validate_outbound_url(webhook.webhook_url)  # SSRF guard at send time
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(connector=pin_aiohttp_connector()) as session:
                 async with session.post(
                     webhook.webhook_url,
                     json=delivery.payload,

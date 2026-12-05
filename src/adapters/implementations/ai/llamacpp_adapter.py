@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from core.ssrf import pin_user_client, validate_user_destination
+
 from adapters.base_adapter import BaseAdapter
 from adapters.models import (
     AdapterCapability, AdapterRequest, AdapterResponse,
@@ -87,9 +89,16 @@ class LlamaCppAdapter(BaseAdapter):
             raw = raw.rstrip("/")
             if raw.endswith("/v1"):
                 raw = raw[: -len("/v1")]
+            if not config.base_url and config.credentials.get("base_url"):  # a user's, as typed
+                validate_user_destination(raw)
             if "localhost" in raw:
                 raw = raw.replace("localhost", "host.docker.internal")
         self.base_url: Optional[str] = raw or None
+        # The operator's URL (config.base_url, env) is trusted; one from a user's
+        # credentials reaches only a checked address (core/ssrf.py).
+        self._user_supplied_url = not config.base_url and bool(config.credentials.get("base_url"))
+        if self._user_supplied_url and self.base_url:
+            validate_user_destination(self.base_url)
         self._assert_phi_egress_allowed()
 
         self.api_key = config.api_key or config.credentials.get("api_key")
@@ -105,12 +114,13 @@ class LlamaCppAdapter(BaseAdapter):
         if not self.base_url:
             logger.warning(f"llama.cpp adapter not configured: {_UNCONFIGURED}")
             return
-        self.client = httpx.AsyncClient(
+        client = httpx.AsyncClient(
             base_url=self.base_url,
             follow_redirects=False,
             headers=self._build_headers(),
             timeout=self.timeout,
         )
+        self.client = pin_user_client(client) if self._user_supplied_url else client
         logger.info(f"llama.cpp adapter initialized at {self.base_url}")
 
     async def shutdown(self) -> None:

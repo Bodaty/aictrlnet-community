@@ -1196,11 +1196,11 @@ class WorkflowTemplateService:
         
         import httpx
         import yaml
-        from core.ssrf import validate_outbound_url
+        from core.ssrf import pin_outbound_client, validate_outbound_url
 
-        # SSRF guard: template_url is user-supplied — block internal/metadata.
+        # SSRF guard: template_url is user-supplied — block internal/metadata, pinned, no redirect.
         validate_outbound_url(source_url)
-        async with httpx.AsyncClient() as client:
+        async with pin_outbound_client(httpx.AsyncClient(follow_redirects=False)) as client:
             try:
                 response = await client.get(source_url)
                 response.raise_for_status()

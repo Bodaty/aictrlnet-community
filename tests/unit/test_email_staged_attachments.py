@@ -171,6 +171,8 @@ async def test_smtp_builds_a_mixed_message_with_the_staged_file(staged_dir, monk
             sent["msg"] = msg
 
     monkeypatch.setattr(mod.aiosmtplib, "SMTP", FakeSMTP)
+    # The destination check is tested in test_outbound_url_checks_3; this host doesn't resolve.
+    monkeypatch.setattr(mod, "check_user_host", lambda host, port: host)
     adapter = EmailAdapter(AdapterConfig(name="email", category=AdapterCategory.COMMUNICATION,
                                          credentials={"smtp_host": "smtp.example.com", "smtp_username": "u",
                                                       "smtp_password": "p", "from_email": "noreply@example.com"}))

@@ -11,14 +11,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-try:
-    from core.ssrf import validate_outbound_url, SSRFError
-except Exception:  # pragma: no cover - core always importable in-app
-    def validate_outbound_url(url: str) -> str:
-        return url
-
-    class SSRFError(ValueError):
-        pass
+from core.ssrf import SSRFError, pin_outbound_client, validate_outbound_url
 
 from adapters.base_adapter import BaseAdapter
 from adapters.models import (
@@ -115,14 +108,14 @@ class DeclarativeHTTPAdapter(BaseAdapter):
                 )
 
         headers = {"Accept": "application/json", **self._default_headers}
-        self.client = httpx.AsyncClient(
+        self.client = pin_outbound_client(httpx.AsyncClient(
             base_url=self._base_url,
             headers=headers,
             timeout=self.config.timeout_seconds,
             # Do not auto-follow redirects: a 3xx to http://169.254.169.254 would
             # bypass the create-time URL guard. Redirects must be re-validated.
             follow_redirects=False,
-        )
+        ))
 
     async def shutdown(self) -> None:
         """Close httpx client."""

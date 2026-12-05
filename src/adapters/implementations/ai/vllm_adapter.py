@@ -35,6 +35,7 @@ from adapters.tool_calling import (
 )
 from events.event_bus import event_bus
 from core.error_refs import log_failure
+from core.ssrf import pin_user_client, validate_user_destination
 
 
 logger = logging.getLogger(__name__)
@@ -107,14 +108,25 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
             or os.environ.get("VLLM_URL")
             or "http://localhost:8000"
         )
+        if not config.base_url and config.credentials.get("base_url"):  # a user's, as typed
+            validate_user_destination(raw)
         if "localhost" in raw and not self.discovery_only:
             raw = raw.replace("localhost", "host.docker.internal")
         raw = raw.rstrip("/")
         self.base_url = raw if raw.endswith("/v1") else f"{raw}/v1"
+        # The operator's URL (config.base_url, env, default) is trusted; one from a user's
+        # credentials reaches only a checked address (core/ssrf.py).
+        self._user_supplied_url = not config.base_url and bool(config.credentials.get("base_url"))
+        if self._user_supplied_url:
+            validate_user_destination(self.base_url)
         self._assert_phi_egress_allowed()
 
         self.api_key = config.api_key or config.credentials.get("api_key")
         self.timeout = config.timeout_seconds or 120.0
+
+    def _pin(self, client: httpx.AsyncClient) -> httpx.AsyncClient:
+        """A client for a user's own server connects only to a checked address."""
+        return pin_user_client(client) if self._user_supplied_url else client
 
     def _build_headers(self) -> Dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -128,7 +140,7 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
             logger.info("vLLM adapter initialized in discovery-only mode")
             return
 
-        self.client = httpx.AsyncClient(
+        self.client = self._pin(httpx.AsyncClient(
             base_url=self.base_url,
             follow_redirects=False,
             headers=self._build_headers(),
@@ -138,7 +150,7 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
                 max_connections=10,
                 keepalive_expiry=30.0,
             ),
-        )
+        ))
 
         try:
             response = await self.client.get("/models")
@@ -477,12 +489,12 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
         client = self.client
         close_client = False
         if client is None:
-            client = httpx.AsyncClient(
+            client = self._pin(httpx.AsyncClient(
                 base_url=self.base_url,
                 follow_redirects=False,
                 headers=self._build_headers(),
                 timeout=self.timeout,
-            )
+            ))
             close_client = True
 
         try:

@@ -4,6 +4,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Union
 import httpx
+
+from core.ssrf import pin_outbound_client, validate_outbound_url
 import json
 from datetime import datetime
 import base64
@@ -599,6 +601,15 @@ class HuggingFaceAdapter(BaseAdapter):
                 duration_ms=(datetime.utcnow() - start_time).total_seconds() * 1000
             )
     
+    @staticmethod
+    async def _fetch_image(url: str) -> bytes:
+        """Download an image by URL: public addresses only, pinned, no redirect (core/ssrf.py)."""
+        validate_outbound_url(url)
+        async with pin_outbound_client(httpx.AsyncClient(follow_redirects=False)) as client:
+            img_response = await client.get(url)
+            img_response.raise_for_status()
+            return img_response.content
+
     async def _handle_image_classification(self, request: AdapterRequest) -> AdapterResponse:
         """Handle image classification requests."""
         start_time = datetime.utcnow()
@@ -609,11 +620,7 @@ class HuggingFaceAdapter(BaseAdapter):
             
             # Prepare image data (base64 or URL)
             if image_data.startswith("http"):
-                # Download image
-                async with httpx.AsyncClient() as client:
-                    img_response = await client.get(image_data)
-                    img_response.raise_for_status()
-                    image_bytes = img_response.content
+                image_bytes = await self._fetch_image(image_data)
             else:
                 # Assume base64
                 image_bytes = base64.b64decode(image_data)
@@ -660,10 +667,7 @@ class HuggingFaceAdapter(BaseAdapter):
             
             # Prepare image data
             if image_data.startswith("http"):
-                async with httpx.AsyncClient() as client:
-                    img_response = await client.get(image_data)
-                    img_response.raise_for_status()
-                    image_bytes = img_response.content
+                image_bytes = await self._fetch_image(image_data)
             else:
                 image_bytes = base64.b64decode(image_data)
             

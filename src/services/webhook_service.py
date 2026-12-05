@@ -12,7 +12,7 @@ import httpx
 import logging
 
 from core.crypto import decrypt_data, encrypt_data
-from core.ssrf import validate_outbound_url
+from core.ssrf import pin_outbound_client, validate_outbound_url
 
 from models import Webhook, WebhookDelivery, User
 from schemas import (
@@ -31,7 +31,7 @@ class WebhookService:
     
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.http_client = httpx.AsyncClient(timeout=30.0)
+        self.http_client = pin_outbound_client(httpx.AsyncClient(timeout=30.0, follow_redirects=False))
     
     async def __aenter__(self):
         return self
