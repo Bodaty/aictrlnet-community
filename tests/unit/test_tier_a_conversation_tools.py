@@ -24,11 +24,7 @@ from smoke_common.scripted_model import any_model_answer  # noqa: F401  (fixture
 # routing (since 2026-08-10, commit 48030272). Flip when fixed; the A-8 ledger then applies.
 A32_IS_OPEN = False
 EDITION = Edition.COMMUNITY
-KNOWN_DEAD = {
-    # A-33: browser-backed conversation tools report success=False with no error string.
-    "browser_extract": "A-33",
-    "browser_screenshot": "A-33",
-}
+KNOWN_DEAD = {}
 # Make-it-real: tools answering success from literals (ledger MR-*). Must shrink.
 KNOWN_PURE = {
     'get_help': "MR-032 canned counts ('50+ templates')",

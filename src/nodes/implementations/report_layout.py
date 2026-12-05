@@ -20,7 +20,8 @@ The report::
      "page_note": str}                                     # on every page's footer
 
 TONE is ``good``, ``review``, ``action``, ``info`` or ``neutral``. An item field may carry a third element,
-``"strong"``, to set its text in bold (the step the reader should take, say). Every piece is optional; unknown keys
+``"strong"``, to set its text in bold (the step the reader should take, say), or ``"code"``, to set it in a
+fixed-width face (a record to copy). Every piece is optional; unknown keys
 are ignored. All text is escaped (reportlab reads paragraph text as markup). The logo is only ever an
 embedded PNG or JPEG of at most ``MAX_LOGO_BYTES``; nothing is fetched, and a logo that isn't a real
 image is dropped rather than failing the document.
@@ -35,6 +36,9 @@ from typing import Any, Dict, List, Optional, Tuple
 MAX_LOGO_BYTES = 256 * 1024
 DEFAULT_ACCENT = "#4F46E5"
 BOLD = "font-weight:bold"
+FIELD_CSS = {"": "", "strong": BOLD,
+             "code": "font-family:Menlo,Consolas,monospace;font-size:12px;background:#F3F4F6;padding:6px 8px;"
+                     "white-space:pre-wrap"}
 TONES = {
     "good": ("#047857", "#ECFDF5"),
     "review": ("#B45309", "#FFFBEB"),
@@ -89,11 +93,12 @@ def _pairs(value: Any) -> List[Tuple[str, str]]:
     return out
 
 
-def _fields(value: Any) -> List[Tuple[str, str, bool]]:
+def _fields(value: Any) -> List[Tuple[str, str, str]]:
+    """(label, text, style) with style "strong", "code" or "" (plain)."""
     out = []
     for p in value or []:
         if isinstance(p, (list, tuple)) and len(p) in (2, 3) and _s(p[1]).strip():
-            out.append((_s(p[0]), _s(p[1]), len(p) == 3 and p[2] == "strong"))
+            out.append((_s(p[0]), _s(p[1]), p[2] if len(p) == 3 and p[2] in ("strong", "code") else ""))
     return out
 
 
@@ -136,6 +141,8 @@ def render_report_pdf(title: str, report: Dict[str, Any]) -> bytes:
                                 leading=11),
         "brand": ParagraphStyle("br", **{**base, "fontName": "Helvetica-Bold"}, fontSize=14, leading=17),
         "strong": ParagraphStyle("sg", **{**base, "fontName": "Helvetica-Bold"}, fontSize=9.5, leading=13),
+        "code": ParagraphStyle("cd", **{**base, "fontName": "Courier"}, fontSize=8.5, leading=11.5,
+                               backColor=colors.HexColor("#F3F4F6"), borderPadding=3),
         "item": ParagraphStyle("i", **{**base, "fontName": "Helvetica-Bold"}, fontSize=11, leading=14),
         "result": ParagraphStyle("r", **{**base, "fontName": "Helvetica-Bold"}, fontSize=18, leading=22),
         "cell": ParagraphStyle("c", **base, fontSize=9, leading=12),
@@ -227,9 +234,9 @@ def render_report_pdf(title: str, report: Dict[str, Any]) -> bytes:
             if item.get("tag"):
                 title_line = f'<font color="{fg}" size="8"><b>{esc(item["tag"]).upper()}</b></font>&nbsp;&nbsp;' + title_line
             inner: List[Any] = [Paragraph(title_line, st["item"])]
-            for label, text, strong in _fields(item.get("fields")):
+            for label, text, style in _fields(item.get("fields")):
                 inner += [Spacer(1, 1.4 * mm), Paragraph(esc(label).upper(), st["label"]),
-                          Paragraph(esc(text), st["strong" if strong else "body"])]
+                          Paragraph(esc(text), st[style or "body"])]
             card = Table([[inner]], colWidths=[width])
             card.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.5, rule),
                                       ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor(fg)),
@@ -336,8 +343,8 @@ def render_report_html(title: str, report: Dict[str, Any]) -> str:
             tag = (f'<span style="color:{fg};font-size:11px;font-weight:bold;margin-right:8px">'
                    f'{e(item["tag"]).upper()}</span>') if item.get("tag") else ""
             fields = "".join(f'<div style="margin-top:8px"><div style="color:#6B7280;font-size:11px;font-weight:bold">'
-                             f'{e(k).upper()}</div><div style="{BOLD if strong else ""}">{e(v)}</div></div>'
-                             for k, v, strong in _fields(item.get("fields")))
+                             f'{e(k).upper()}</div><div style="{FIELD_CSS[style]}">{e(v)}</div></div>'
+                             for k, v, style in _fields(item.get("fields")))
             parts.append(f'<div style="border:1px solid #E5E7EB;border-left:3px solid {fg};padding:12px 14px;'
                          f'margin:10px 0"><div style="font-weight:bold">{tag}{e(item["title"])}</div>{fields}</div>')
         table = section.get("table") if isinstance(section.get("table"), dict) else None

@@ -560,7 +560,8 @@ class PlatformWebhookService:
                     webhook.webhook_url,
                     json=delivery.payload,
                     headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=30)
+                    timeout=aiohttp.ClientTimeout(total=30),
+                    allow_redirects=False,  # a 30x to an internal address would skip the check above
                 ) as response:
                     delivery.response_status = response.status
                     delivery.response_headers = dict(response.headers)

@@ -3,6 +3,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 import httpx
+from core.ssrf import pin_outbound_client, validate_outbound_url
 import json
 
 from schemas.platform_integration import (
@@ -104,7 +105,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 }
                 
                 # Test with environments endpoint
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.get(
                         f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}",
                         headers=headers,
@@ -160,7 +161,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 "Content-Type": "application/json"
             }
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}/{environment_id}{PowerAutomateEndpoints.FLOWS}",
                     headers=headers,
@@ -222,7 +223,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 "Content-Type": "application/json"
             }
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}/{environment_id}{PowerAutomateEndpoints.FLOWS}/{workflow_id}",
                     headers=headers,
@@ -278,8 +279,9 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                     trigger_url = workflow_info.metadata.get("trigger_url")
             
             if trigger_url:
+                validate_outbound_url(trigger_url)
                 # Execute via HTTP trigger
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.post(
                         trigger_url,
                         json=request.input_data,
@@ -328,7 +330,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                     "Content-Type": "application/json"
                 }
                 
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.post(
                         f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}/{environment_id}{PowerAutomateEndpoints.FLOWS}/{request.workflow_id}/triggers/manual/run",
                         headers=headers,
@@ -410,7 +412,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 "Content-Type": "application/json"
             }
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}/{environment_id}{PowerAutomateEndpoints.FLOWS}/{workflow_id}/runs/{execution_id}",
                     headers=headers,
@@ -471,7 +473,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 "Content-Type": "application/json"
             }
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.post(
                     f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}/{environment_id}{PowerAutomateEndpoints.FLOWS}/{workflow_id}/runs/{execution_id}/cancel",
                     headers=headers,
@@ -494,7 +496,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
         
         try:
             # Check Microsoft 365 service health
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     "https://status.office365.com/api/feed",
                     timeout=10.0
@@ -534,7 +536,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 "Content-Type": "application/json"
             }
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}",
                     headers=headers,
@@ -620,7 +622,7 @@ class PowerAutomateAdapter(BasePlatformAdapter):
                 "Content-Type": "application/json"
             }
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{PowerAutomateEndpoints.BASE_URL}{PowerAutomateEndpoints.ENVIRONMENTS}/{environment_id}{PowerAutomateEndpoints.FLOWS}",
                     headers=headers,

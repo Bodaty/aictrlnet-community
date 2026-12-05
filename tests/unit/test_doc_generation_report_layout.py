@@ -107,3 +107,14 @@ async def test_the_node_renders_a_report_pdf(staged):
     assert out["content_type"] == "application/pdf" and out["filename"] == "r.pdf"
     with open(out["storage_path"], "rb") as f:
         assert f.read(5) == b"%PDF-"
+
+
+def test_a_code_field_keeps_its_lines_in_a_fixed_width_face_and_is_still_escaped():
+    report = {"layout": "report", "sections": [{"heading": "Kit", "items": [{"title": "Record", "fields": [
+        ["Record", "TXT: v=STSv1; id=1\n<b>mx: a.example</b>", "code"], ["Plain", "x", "bogus-style"]]}]}]}
+    assert rl._fields(report["sections"][0]["items"][0]["fields"]) == [
+        ("Record", "TXT: v=STSv1; id=1\n<b>mx: a.example</b>", "code"), ("Plain", "x", "")]
+    html = rl.render_report_html("t", report)
+    assert "monospace" in html and "&lt;b&gt;mx: a.example&lt;/b&gt;" in html and "<b>mx" not in html
+    assert "TXT: v=STSv1; id=1<br>" in html
+    assert rl.render_report_pdf("t", report).startswith(b"%PDF-")

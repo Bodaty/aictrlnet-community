@@ -1,5 +1,6 @@
 """n8n platform adapter implementation"""
 import httpx
+from core.ssrf import pin_outbound_client, validate_outbound_url
 from typing import Dict, Any, Optional, List, Tuple
 from datetime import datetime
 import logging
@@ -63,8 +64,9 @@ class N8nAdapter(BasePlatformAdapter):
         )
     
     def _get_base_url(self, credentials: Dict[str, Any]) -> str:
-        """Get n8n instance base URL"""
-        return credentials.get("base_url", "").rstrip("/")
+        """Get n8n instance base URL: the user's own, so only a public address (core/ssrf.py)."""
+        base_url = credentials.get("base_url", "").rstrip("/")
+        return validate_outbound_url(base_url) if base_url else base_url
     
     def _get_headers(self, credentials: Dict[str, Any]) -> Dict[str, str]:
         """Get authentication headers"""
@@ -101,7 +103,7 @@ class N8nAdapter(BasePlatformAdapter):
             return False, "Missing base_url in credentials"
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # Test API connectivity
                 response = await client.get(
                     f"{base_url}/api/v1/workflows",
@@ -130,7 +132,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(credentials)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{base_url}/api/v1/workflows",
                     params={"limit": limit, "offset": offset},
@@ -174,7 +176,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(credentials)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{base_url}/api/v1/workflows/{workflow_id}",
                     headers=self._get_headers(credentials),
@@ -216,7 +218,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(credentials)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # Execute workflow
                 response = await client.post(
                     f"{base_url}/api/v1/workflows/{request.workflow_id}/execute",
@@ -270,7 +272,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(credentials)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{base_url}/api/v1/executions/{execution_id}",
                     headers=self._get_headers(credentials),
@@ -330,7 +332,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(credentials)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.post(
                     f"{base_url}/api/v1/executions/{execution_id}/stop",
                     headers=self._get_headers(credentials),
@@ -360,7 +362,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(credentials)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # Try to access workflows endpoint
                 result, duration_ms = await self._measure_response_time(
                     client.get,
@@ -409,7 +411,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(creds)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # n8n API caps limit at 250, use cursor pagination for larger sets
                 response = await client.get(
                     f"{base_url}/api/v1/workflows",
@@ -471,7 +473,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(creds)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{base_url}/api/v1/workflows/{workflow_id}",
                     headers=self._get_headers(creds),
@@ -532,7 +534,7 @@ class N8nAdapter(BasePlatformAdapter):
         base_url = self._get_base_url(creds)
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # Execute workflow with test data
                 response = await client.post(
                     f"{base_url}/api/v1/workflows/{workflow_id}/execute",

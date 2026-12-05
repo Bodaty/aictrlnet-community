@@ -10,6 +10,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
 from email import encoders
 import base64
+import json
 from datetime import datetime
 
 from adapters.base_adapter import BaseAdapter
@@ -106,8 +107,8 @@ class EmailAdapter(BaseAdapter):
                     "from_name": {"type": "string", "description": "Override sender name"},
                     "reply_to": {"type": "string", "description": "Reply-to address"},
                     "attachments": {"type": "array", "description": "File attachments: {filename, content, content_type, is_base64}, or {file_id, filename?, content_type?} for a file a step of this run generated (read from the run's own tenant)"},
-                    "track_clicks": {"type": "boolean", "description": "SendGrid: false sends links as written (no click-tracking redirect); omitted keeps the account setting. SMTP ignores it"},
-                    "track_opens": {"type": "boolean", "description": "SendGrid: false adds no open-tracking pixel; omitted keeps the account setting. SMTP ignores it"}
+                    "track_clicks": {"type": "boolean", "description": "SendGrid: false sends links as written (no click-tracking redirect); omitted keeps the account setting. Over SMTP it goes as SendGrid's X-SMTPAPI header, which other relays ignore"},
+                    "track_opens": {"type": "boolean", "description": "SendGrid: false adds no open-tracking pixel; omitted keeps the account setting. Over SMTP it goes as SendGrid's X-SMTPAPI header, which other relays ignore"}
                 },
                 required_parameters=["to", "subject", "body"],
                 async_supported=True,
@@ -172,6 +173,19 @@ class EmailAdapter(BaseAdapter):
         if isinstance(params.get("track_opens"), bool):
             out["open_tracking"] = {"enable": params["track_opens"]}
         return out
+
+    @staticmethod
+    def _smtpapi_header(params: Dict[str, Any]) -> Optional[str]:
+        """The same choice for a message sent through SendGrid's SMTP relay, where the API's
+        tracking_settings don't exist: SendGrid's X-SMTPAPI header with the clicktrack and opentrack
+        filters (other relays ignore it). None when neither flag is a real bool."""
+        filters: Dict[str, Any] = {}
+        if isinstance(params.get("track_clicks"), bool):
+            filters["clicktrack"] = {"settings": {"enable": int(params["track_clicks"]),
+                                                  "enable_text": params["track_clicks"]}}
+        if isinstance(params.get("track_opens"), bool):
+            filters["opentrack"] = {"settings": {"enable": int(params["track_opens"])}}
+        return json.dumps({"filters": filters}) if filters else None
 
     async def _send_via_sendgrid(self, request: AdapterRequest) -> AdapterResponse:
         start_time = datetime.utcnow()
@@ -268,6 +282,9 @@ class EmailAdapter(BaseAdapter):
             
             if reply_to := request.parameters.get("reply_to"):
                 msg["Reply-To"] = reply_to
+
+            if smtpapi := self._smtpapi_header(request.parameters):
+                msg["X-SMTPAPI"] = smtpapi
             
             # Add body
             body_text = request.parameters["body"]

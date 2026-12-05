@@ -44,6 +44,13 @@ class BrowserAutomationNode(BaseNode):
             # Template substitution — replace {{variable}} in action values
             actions = self._substitute_variables(actions, input_data, context)
 
+            # Every URL, after substitution: http(s) only, and a public address once
+            # resolved (mcp_server/browser_safety.py, as the MCP browser tool checks).
+            from mcp_server.browser_safety import validate_url
+            for action in actions:
+                if isinstance(action, dict) and action.get("url"):
+                    validate_url(action["url"])
+
             # Call browser service
             payload = {
                 "actions": actions,

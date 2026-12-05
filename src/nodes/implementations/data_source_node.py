@@ -5,10 +5,9 @@ import csv
 import logging
 from typing import Any, Dict, List, Optional
 from datetime import datetime
-import aiofiles
 import httpx
-from pathlib import Path
 
+from core.ssrf import pin_outbound_client, validate_outbound_url
 from ..base_node import AdapterCallError, BaseNode
 from ..models import NodeConfig
 from events.event_bus import event_bus
@@ -16,6 +15,12 @@ from adapters.registry import adapter_registry
 
 
 logger = logging.getLogger(__name__)
+
+# A file_path names a file on the server, which any workflow author could point at the
+# platform's own keys and settings. Nothing used this source; a run reads an uploaded file
+# through the fileProcess step, which reads only that run's own staged upload.
+FILE_SOURCE_REFUSED = ("source_type 'file' is not supported: a file_path on the server is never read. "
+                       "Upload the file and read it with a fileProcess step.")
 
 
 class DataSourceNode(BaseNode):
@@ -47,7 +52,7 @@ class DataSourceNode(BaseNode):
 
         # Load data based on source type
         if source_type == "file":
-            output_data = await self._load_from_file()
+            raise ValueError(FILE_SOURCE_REFUSED)
         elif source_type == "api":
             output_data = await self._load_from_api()
         elif source_type == "database":
@@ -78,90 +83,6 @@ class DataSourceNode(BaseNode):
 
         return output_data
     
-    async def _load_from_file(self) -> Dict[str, Any]:
-        """Load data from a file."""
-        file_path = self.config.parameters.get("file_path")
-        if not file_path:
-            raise ValueError("file_path parameter is required for file source")
-        
-        file_format = self.config.parameters.get("file_format", "auto")
-        
-        # Auto-detect format from extension
-        if file_format == "auto":
-            path = Path(file_path)
-            ext = path.suffix.lower()
-            if ext == ".json":
-                file_format = "json"
-            elif ext in [".csv", ".tsv"]:
-                file_format = "csv"
-            elif ext in [".txt", ".text"]:
-                file_format = "text"
-            else:
-                file_format = "text"  # Default
-        
-        # Read file based on format
-        if file_format == "json":
-            return await self._read_json_file(file_path)
-        elif file_format == "csv":
-            return await self._read_csv_file(file_path)
-        elif file_format == "text":
-            return await self._read_text_file(file_path)
-        else:
-            raise ValueError(f"Unsupported file format: {file_format}")
-    
-    async def _read_json_file(self, file_path: str) -> Dict[str, Any]:
-        """Read JSON file."""
-        async with aiofiles.open(file_path, 'r') as f:
-            content = await f.read()
-            data = json.loads(content)
-            
-            # Ensure data is wrapped in standard format
-            if isinstance(data, list):
-                return {"data": data}
-            elif isinstance(data, dict):
-                return {"data": data}
-            else:
-                return {"data": {"value": data}}
-    
-    async def _read_csv_file(self, file_path: str) -> Dict[str, Any]:
-        """Read CSV file."""
-        delimiter = self.config.parameters.get("delimiter", ",")
-        has_header = self.config.parameters.get("has_header", True)
-        
-        rows = []
-        async with aiofiles.open(file_path, 'r') as f:
-            content = await f.read()
-            
-        # Parse CSV
-        lines = content.strip().split('\n')
-        reader = csv.reader(lines, delimiter=delimiter)
-        
-        if has_header:
-            headers = next(reader)
-            for row in reader:
-                if row:  # Skip empty rows
-                    rows.append(dict(zip(headers, row)))
-        else:
-            for row in reader:
-                if row:  # Skip empty rows
-                    rows.append(row)
-        
-        return {"data": rows}
-    
-    async def _read_text_file(self, file_path: str) -> Dict[str, Any]:
-        """Read text file."""
-        async with aiofiles.open(file_path, 'r') as f:
-            content = await f.read()
-        
-        # Check if we should split into lines
-        split_lines = self.config.parameters.get("split_lines", False)
-        
-        if split_lines:
-            lines = content.strip().split('\n')
-            return {"data": lines}
-        else:
-            return {"data": content}
-    
     async def _load_from_api(self) -> Dict[str, Any]:
         """Load data from API endpoint."""
         url = self.config.parameters.get("url")
@@ -186,8 +107,12 @@ class DataSourceNode(BaseNode):
             if api_key:
                 headers[api_key_header] = api_key
         
+        # The URL is the workflow author's (or a template's, or a model's): only a public
+        # address, pinned at connect time, with no redirect followed (core/ssrf.py).
+        validate_outbound_url(url)
+
         # Make request
-        async with httpx.AsyncClient() as client:
+        async with pin_outbound_client(httpx.AsyncClient(follow_redirects=False)) as client:
             kwargs = {
                 "method": method,
                 "url": url,
@@ -394,8 +319,8 @@ class DataSourceNode(BaseNode):
         source_type = self.config.parameters.get("source_type", "static")
 
         # Validate based on source type
-        if source_type == "file" and not self.config.parameters.get("file_path"):
-            raise ValueError("file_path parameter is required for file source")
+        if source_type == "file":
+            raise ValueError(FILE_SOURCE_REFUSED)
         elif source_type == "api" and not self.config.parameters.get("url"):
             raise ValueError("url parameter is required for API source")
         elif source_type == "database":

@@ -45,6 +45,22 @@ class ExecutionStatus(str, Enum):
     UNKNOWN = "unknown"
 
 
+# A credential's URLs are the user's own: base_url (n8n), webhook_url and trigger_url
+# (Make, Zapier, Power Automate) must be public addresses (core/ssrf.py). The adapters
+# check again before each request.
+_CREDENTIAL_URL_KEYS = ("base_url", "webhook_url", "trigger_url")
+
+
+def _check_credential_urls(credentials):
+    from core.ssrf import validate_outbound_url
+
+    for key in _CREDENTIAL_URL_KEYS:
+        url = (credentials or {}).get(key)
+        if url:
+            validate_outbound_url(url)
+    return credentials
+
+
 # Request/Response schemas for Platform Credentials
 class PlatformCredentialBase(BaseModel):
     """Base platform credential schema"""
@@ -59,12 +75,22 @@ class PlatformCredentialCreate(PlatformCredentialBase):
     """Create platform credential request"""
     credentials: Dict[str, Any] = Field(..., description="Credential data (will be encrypted)")
 
+    @field_validator("credentials")
+    @classmethod
+    def _check_urls(cls, v):
+        return _check_credential_urls(v)
+
 
 class PlatformCredentialUpdate(BaseModel):
     """Update platform credential request"""
     name: Optional[str] = Field(None, max_length=255)
     is_shared: Optional[bool] = None
     credentials: Optional[Dict[str, Any]] = Field(None, description="New credential data")
+
+    @field_validator("credentials")
+    @classmethod
+    def _check_urls(cls, v):
+        return _check_credential_urls(v)
     config_metadata: Optional[Dict[str, Any]] = None
 
 
@@ -398,6 +424,13 @@ class PlatformWebhookCreate(BaseModel):
     events: List[WebhookEventType]
     secret: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _check_webhook_url(cls, v):
+        # Deliveries POST here and store the reply: only a public address (core/ssrf.py).
+        from core.ssrf import validate_outbound_url
+        return validate_outbound_url(v) if v else v
     
     class Config:
         json_schema_extra = {
@@ -417,6 +450,13 @@ class PlatformWebhookUpdate(BaseModel):
     events: Optional[List[WebhookEventType]] = None
     is_active: Optional[bool] = None
     metadata: Optional[Dict[str, Any]] = None
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _check_webhook_url(cls, v):
+        # Deliveries POST here and store the reply: only a public address (core/ssrf.py).
+        from core.ssrf import validate_outbound_url
+        return validate_outbound_url(v) if v else v
 
 
 class PlatformWebhookResponse(BaseModel):

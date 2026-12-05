@@ -34,15 +34,12 @@ class TestDataSourceValidateDefault:
         node = DataSourceNode(config)
         assert node.validate_config() is True
 
-    def test_validate_config_file_still_requires_file_path(self):
-        config = NodeConfig(
-            name="ds-file-missing-path",
-            type=NodeType.TASK,
-            parameters={"source_type": "file"},
-        )
-        node = DataSourceNode(config)
-        with pytest.raises(ValueError, match="file_path"):
-            node.validate_config()
+    def test_validate_config_refuses_a_file_source(self):
+        # A file_path names a file on the server; the source is refused whatever the path.
+        for parameters in ({"source_type": "file"}, {"source_type": "file", "file_path": "/app/.env"}):
+            node = DataSourceNode(NodeConfig(name="ds-file", type=NodeType.TASK, parameters=parameters))
+            with pytest.raises(ValueError, match="source_type 'file' is not supported"):
+                node.validate_config()
 
 
 class TestCommunityApprovalStub:

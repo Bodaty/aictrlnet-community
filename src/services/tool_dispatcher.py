@@ -3331,8 +3331,8 @@ class ToolDispatcher:
             active_result = await self.db.execute(active_stmt)
             active_workflows = active_result.scalar() or 0
 
-            # Session count as proxy for active users
-            session_stmt = select(func.count(ConversationSession.id))
+            # Session count as proxy for active users: the caller's tenant's sessions only
+            session_stmt = select(func.count(ConversationSession.id)).where(self._own_tenant_sessions())
             session_result = await self.db.execute(session_stmt)
             total_sessions = session_result.scalar() or 0
 
@@ -3357,6 +3357,17 @@ class ToolDispatcher:
                 error_type="service_error",
             )
 
+    def _own_tenant_sessions(self):
+        """Conversation sessions of the caller's tenant's users. conversation_sessions has no
+        tenant column and no row-level security yet (RLS sweep 5), so the tenant is applied here."""
+        from sqlalchemy import select
+        from core.tenant_context import get_current_tenant_id
+        from models.conversation import ConversationSession
+        from models.user import User
+
+        tenant_id = (getattr(self.db, "info", None) or {}).get("tenant_id") or get_current_tenant_id()
+        return ConversationSession.user_id.in_(select(User.id).where(User.tenant_id == tenant_id))
+
     async def _get_recent_activity(self, args: Dict) -> ToolResult:
         """Get recent platform activity events."""
         try:
@@ -3367,6 +3378,7 @@ class ToolDispatcher:
 
             stmt = (
                 select(ConversationSession)
+                .where(self._own_tenant_sessions())
                 .order_by(desc(ConversationSession.last_activity))
                 .limit(limit)
             )
@@ -3829,15 +3841,16 @@ class ToolDispatcher:
             if len(actions) > 10:
                 return ToolResult(success=False, error="Maximum 10 actions per call")
 
-            # Validate URL schemes in actions
-            blocked_schemes = re.compile(r'^(file|javascript|data):', re.IGNORECASE)
+            # Every URL in the actions: http(s) only, and a public address once resolved
+            # (the same check as the MCP browser_execute tool).
+            from mcp_server.browser_safety import BrowserSafetyError, validate_url
             for action in actions:
                 url = action.get("url", "")
-                if url and blocked_schemes.match(url):
-                    return ToolResult(
-                        success=False,
-                        error=f"URL scheme not allowed: {url.split(':')[0]}://"
-                    )
+                if url:
+                    try:
+                        validate_url(url)
+                    except BrowserSafetyError as e:
+                        return ToolResult(success=False, error=f"URL not allowed: {e}")
 
             # Business+ governance: risk assessment on browser actions
             try:
@@ -3877,8 +3890,16 @@ class ToolDispatcher:
                     for r in results
                     if r.get("action_type") == "screenshot" and r.get("success")
                 ]
+                ok = data.get("success", True)
+                # A failed page action comes back 200 with success false: say which one failed
+                # and why, rather than a bare failure (A-33).
+                failed = next((r for r in results if not r.get("success", True)), None)
+                error = None if ok else (
+                    f"Browser action {failed.get('action_type', '?')} failed: {failed.get('error') or 'no detail'}"
+                    if failed else "Browser actions failed")
                 return ToolResult(
-                    success=data.get("success", True),
+                    success=ok,
+                    error=error,
                     data={
                         "results": results,
                         "screenshots": screenshots,

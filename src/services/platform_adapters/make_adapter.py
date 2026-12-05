@@ -3,6 +3,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 import httpx
+from core.ssrf import pin_outbound_client, validate_outbound_url
 
 from schemas.platform_integration import (
     PlatformType,
@@ -92,7 +93,7 @@ class MakeAdapter(BasePlatformAdapter):
             # Make.com requires organization ID in some endpoints
             org_id = credentials.get("organization_id")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # Test with organizations endpoint
                 response = await client.get(
                     f"{MakeEndpoints.BASE_URL}{MakeEndpoints.ORGANIZATIONS}",
@@ -133,7 +134,7 @@ class MakeAdapter(BasePlatformAdapter):
             if org_id:
                 params["organizationId"] = org_id
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{MakeEndpoints.BASE_URL}{MakeEndpoints.SCENARIOS}",
                     headers={
@@ -183,7 +184,7 @@ class MakeAdapter(BasePlatformAdapter):
         try:
             api_key = credentials.get("api_key")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{MakeEndpoints.BASE_URL}{MakeEndpoints.SCENARIOS}/{workflow_id}",
                     headers={
@@ -234,9 +235,9 @@ class MakeAdapter(BasePlatformAdapter):
             # Make.com can execute scenarios via API or webhook
             if request.metadata.get("webhook_url"):
                 # Execute via webhook
-                webhook_url = request.metadata["webhook_url"]
+                webhook_url = validate_outbound_url(request.metadata["webhook_url"])
                 
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.post(
                         webhook_url,
                         json=request.input_data,
@@ -270,7 +271,7 @@ class MakeAdapter(BasePlatformAdapter):
                         )
             else:
                 # Execute via API (requires scenario to be enabled)
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.post(
                         f"{MakeEndpoints.BASE_URL}{MakeEndpoints.SCENARIOS}/{request.workflow_id}/run",
                         headers={
@@ -343,7 +344,7 @@ class MakeAdapter(BasePlatformAdapter):
         try:
             api_key = credentials.get("api_key")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{MakeEndpoints.BASE_URL}{MakeEndpoints.EXECUTIONS}/{execution_id}",
                     headers={
@@ -394,7 +395,7 @@ class MakeAdapter(BasePlatformAdapter):
         try:
             api_key = credentials.get("api_key")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.post(
                     f"{MakeEndpoints.BASE_URL}{MakeEndpoints.EXECUTIONS}/{execution_id}/cancel",
                     headers={
@@ -422,7 +423,7 @@ class MakeAdapter(BasePlatformAdapter):
             if credentials and credentials.get("api_key"):
                 api_key = credentials["api_key"]
                 
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.get(
                         f"{MakeEndpoints.BASE_URL}{MakeEndpoints.ORGANIZATIONS}",
                         headers={
@@ -445,7 +446,7 @@ class MakeAdapter(BasePlatformAdapter):
                     )
             else:
                 # Basic connectivity check
-                async with httpx.AsyncClient() as client:
+                async with pin_outbound_client(httpx.AsyncClient()) as client:
                     response = await client.get(
                         "https://status.make.com/api/v2/status.json",
                         timeout=10.0
@@ -527,7 +528,7 @@ class MakeAdapter(BasePlatformAdapter):
             if org_id:
                 params["organizationId"] = org_id
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{MakeEndpoints.BASE_URL}{MakeEndpoints.SCENARIOS}",
                     headers={

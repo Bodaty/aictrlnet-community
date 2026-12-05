@@ -3,6 +3,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 import httpx
+from core.ssrf import pin_outbound_client, validate_outbound_url
 from enum import Enum
 
 from schemas.platform_integration import (
@@ -90,7 +91,7 @@ class ZapierAdapter(BasePlatformAdapter):
             if not api_key:
                 return False, "API key is required"
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{ZapierEndpoints.BASE_URL}{ZapierEndpoints.AUTH_TEST}",
                     headers={"X-API-Key": api_key},
@@ -118,7 +119,7 @@ class ZapierAdapter(BasePlatformAdapter):
         try:
             api_key = credentials.get("api_key")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{ZapierEndpoints.BASE_URL}{ZapierEndpoints.ZAPS}",
                     headers={"X-API-Key": api_key},
@@ -164,7 +165,7 @@ class ZapierAdapter(BasePlatformAdapter):
         try:
             api_key = credentials.get("api_key")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{ZapierEndpoints.BASE_URL}{ZapierEndpoints.ZAPS}/{workflow_id}",
                     headers={"X-API-Key": api_key},
@@ -223,7 +224,8 @@ class ZapierAdapter(BasePlatformAdapter):
                     completed_at=datetime.utcnow()
                 )
             
-            async with httpx.AsyncClient() as client:
+            validate_outbound_url(webhook_url)
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.post(
                     webhook_url,
                     json=request.input_data,
@@ -321,7 +323,7 @@ class ZapierAdapter(BasePlatformAdapter):
         start_time = datetime.utcnow()
         
         try:
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 # Check Zapier status page API
                 response = await client.get(
                     "https://status.zapier.com/api/v2/status.json",
@@ -391,7 +393,7 @@ class ZapierAdapter(BasePlatformAdapter):
         try:
             api_key = credentials.get("api_key")
             
-            async with httpx.AsyncClient() as client:
+            async with pin_outbound_client(httpx.AsyncClient()) as client:
                 response = await client.get(
                     f"{ZapierEndpoints.BASE_URL}{ZapierEndpoints.ZAPS}",
                     headers={"X-API-Key": api_key},
