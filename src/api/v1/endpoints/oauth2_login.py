@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ async def login_authorize(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get authorization URL: {str(e)}")
+        raise failure_answer(logger, "get authorization URL", e)
 
 
 @router.post("/login/callback/{provider_name}")

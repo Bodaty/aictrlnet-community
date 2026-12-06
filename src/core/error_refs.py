@@ -16,3 +16,15 @@ def log_failure(logger: logging.Logger, what: str, error: BaseException, level: 
     ref = uuid.uuid4().hex[:12]
     logger.log(level, "%s failed (%s) [ref %s]", what, type(error).__name__, ref)
     return ref
+
+
+def failure_answer(logger: logging.Logger, what: str, error: BaseException, status_code: int = 500,
+                   level: int = logging.ERROR):
+    """An HTTPException for an API handler whose call failed: the log gets `what`, the error's type
+    and a reference (log_failure); the caller gets "Failed to <what> (ref <ref>)", never the
+    error's text. tests/integration/regressions/test_api_errors_carry_no_exception_text.py keeps
+    API handlers to it."""
+    from fastapi import HTTPException
+
+    ref = log_failure(logger, what, error, level)
+    return HTTPException(status_code=status_code, detail=f"Failed to {what} (ref {ref})")

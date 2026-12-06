@@ -1,5 +1,6 @@
 """Component authentication for the control plane."""
 
+import logging
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 import jwt
@@ -7,7 +8,10 @@ from fastapi import HTTPException, status, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from core.config import get_settings
+from core.error_refs import failure_answer, log_failure
 from .models import Component, ComponentStatus
+
+logger = logging.getLogger(__name__)
 
 
 class ComponentBearer(HTTPBearer):
@@ -80,11 +84,12 @@ class ComponentAuth:
             
             return payload
             
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Token expired")
         except jwt.PyJWTError as e:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Invalid token: {str(e)}"
-            )
+            # The decoder's message names what it found in the token; the caller gets a fixed answer.
+            ref = log_failure(logger, "validate the component token", e, logging.WARNING)
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Invalid token (ref {ref})")
     
     async def get_current_component(
         self, 
@@ -137,11 +142,10 @@ class ComponentAuth:
             
             return new_token, expire
             
+        except HTTPException:
+            raise
         except Exception as e:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Failed to refresh token: {str(e)}"
-            )
+            raise failure_answer(logger, "refresh the component token", e, status_code=status.HTTP_403_FORBIDDEN)
     
     def validate_component_access(
         self, 
