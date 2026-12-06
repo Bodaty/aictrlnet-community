@@ -22,8 +22,13 @@ class AdapterRegistry:
         self._adapter_classes: Dict[str, Type[BaseAdapter]] = {}
         self._classes_ensured = False
         
-        # Active adapter instances
+        # Active adapter instances: the platform's own, which every caller may use
         self._adapters: Dict[str, BaseAdapter] = {}
+
+        # Instances built from a tenant's own adapter configuration (its decrypted credentials),
+        # by tenant, then by configuration id. They never enter the shared pool above: a reader
+        # sees them only for its own tenant (the 'system' tenant's platform keys serve everyone).
+        self._tenant_adapters: Dict[str, Dict[str, BaseAdapter]] = {}
         
         # Adapter metadata
         self._adapter_info: Dict[str, AdapterInfo] = {}
@@ -77,9 +82,18 @@ class AdapterRegistry:
     async def create_adapter(
         self,
         name: str,
-        config: AdapterConfig
+        config: AdapterConfig,
+        *,
+        tenant_id: Optional[str] = None,
+        instance_id: Optional[str] = None,
     ) -> BaseAdapter:
-        """Create and start an adapter instance."""
+        """Create and start an adapter instance.
+
+        With ``tenant_id`` the instance is that tenant's, held under ``instance_id`` (its
+        configuration's id) outside the shared pool; without it, a platform instance under
+        ``<name>-<version>``."""
+        if tenant_id is not None:
+            return await self._create_tenant_adapter(name, config, tenant_id, instance_id)
         async with self._lock:
             # Check if adapter class exists
             self.ensure_adapter_classes()
@@ -121,6 +135,43 @@ class AdapterRegistry:
                 log_failure(logger, f"create adapter {adapter_id}", e)
                 raise
     
+    async def _create_tenant_adapter(
+        self, name: str, config: AdapterConfig, tenant_id: str, instance_id: Optional[str]
+    ) -> BaseAdapter:
+        if not instance_id:
+            raise ValueError("a tenant's adapter instance needs its configuration id")
+        async with self._lock:
+            self.ensure_adapter_classes()
+            if name not in self._adapter_classes:
+                raise ValueError(f"Unknown adapter class: {name}")
+            owned = self._tenant_adapters.setdefault(tenant_id, {})
+            if instance_id in owned:
+                raise ValueError(f"Adapter {instance_id} already exists for this tenant")
+            adapter = self._adapter_classes[name](config)
+            try:
+                await adapter.start()
+            except Exception as e:
+                log_failure(logger, f"create adapter {instance_id}", e)
+                raise
+            owned[instance_id] = adapter
+            return adapter
+
+    def has_adapter(self, adapter_id: str, *, tenant_id: Optional[str] = None) -> bool:
+        """Whether an instance is held: a platform one, or with ``tenant_id`` that tenant's."""
+        if tenant_id is not None:
+            return adapter_id in self._tenant_adapters.get(tenant_id, {})
+        return adapter_id in self._adapters
+
+    def _visible_to(self, tenant_id: Optional[str]) -> List[BaseAdapter]:
+        """The platform's instances, platform keys, and the caller's own tenant's; never another tenant's."""
+        from core.platform_shared_rows import SYSTEM_TENANT
+
+        visible = list(self._adapters.values())
+        visible.extend(self._tenant_adapters.get(SYSTEM_TENANT, {}).values())
+        if tenant_id and tenant_id != SYSTEM_TENANT:
+            visible.extend(self._tenant_adapters.get(tenant_id, {}).values())
+        return visible
+
     async def get_adapter(self, adapter_id: str) -> Optional[BaseAdapter]:
         """Get an adapter instance by ID."""
         return self._adapters.get(adapter_id)
@@ -143,12 +194,15 @@ class AdapterRegistry:
     async def get_adapters_by_capability(
         self,
         capability: str,
-        edition: Optional[str] = None
+        edition: Optional[str] = None,
+        *,
+        tenant_id: Optional[str] = None,
     ) -> List[BaseAdapter]:
-        """Get adapters that provide a specific capability."""
+        """Get adapters that provide a specific capability: the platform's, and with ``tenant_id``
+        that tenant's own (never another tenant's)."""
         adapters = []
         
-        for adapter in self._adapters.values():
+        for adapter in self._visible_to(tenant_id):
             # Check capabilities
             capabilities = {cap.name for cap in adapter.get_capabilities()}
             if capability in capabilities:
@@ -165,8 +219,18 @@ class AdapterRegistry:
         
         return adapters
     
-    async def remove_adapter(self, adapter_id: str) -> bool:
-        """Remove an adapter instance."""
+    async def remove_adapter(self, adapter_id: str, *, tenant_id: Optional[str] = None) -> bool:
+        """Remove an adapter instance: a platform one, or with ``tenant_id`` only that tenant's."""
+        if tenant_id is not None:
+            async with self._lock:
+                adapter = self._tenant_adapters.get(tenant_id, {}).pop(adapter_id, None)
+            if adapter is None:
+                return False
+            try:
+                await adapter.stop()
+            except Exception as e:
+                log_failure(logger, f"stopping adapter {adapter_id}", e)
+            return True
         async with self._lock:
             adapter = self._adapters.get(adapter_id)
             if not adapter:
@@ -312,6 +376,9 @@ class AdapterRegistry:
         for adapter_id in list(self._adapters.keys()):
             task = asyncio.create_task(self.remove_adapter(adapter_id))
             tasks.append(task)
+        for tenant_id, owned in list(self._tenant_adapters.items()):
+            for adapter_id in list(owned):
+                tasks.append(asyncio.create_task(self.remove_adapter(adapter_id, tenant_id=tenant_id)))
         
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

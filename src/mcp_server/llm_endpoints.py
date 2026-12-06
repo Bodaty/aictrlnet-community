@@ -131,7 +131,13 @@ async def handle_mcp_embeddings(
         from adapters.registry import adapter_registry
         from adapters.models import AdapterRequest
 
-        adapters = await adapter_registry.get_adapters_by_capability("embeddings")
+        # The platform's adapters and the caller's own tenant's: never another tenant's
+        # activated configuration, which holds that tenant's credentials.
+        from core.tenant_context import get_tenant_id_or_none
+
+        tenant_id = ((current_user.get("tenant_id") if isinstance(current_user, dict)
+                      else getattr(current_user, "tenant_id", None)) or get_tenant_id_or_none())
+        adapters = await adapter_registry.get_adapters_by_capability("embeddings", tenant_id=tenant_id)
         if not adapters:
             raise HTTPException(
                 status_code=503,

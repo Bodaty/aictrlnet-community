@@ -358,10 +358,15 @@ class AdapterConfigService:
                 custom_config=config.settings or {}
             )
             
-            # Create and initialize adapter
+            # Create and initialize adapter: the tenant's own instance, under this configuration's
+            # id (a re-activation replaces it, so changed credentials take effect)
+            instance_id = str(config.id)
+            await adapter_registry.remove_adapter(instance_id, tenant_id=config.tenant_id)
             adapter = await adapter_registry.create_adapter(
                 config.adapter_type,
-                adapter_config
+                adapter_config,
+                tenant_id=config.tenant_id,
+                instance_id=instance_id,
             )
             
             if adapter:
@@ -381,9 +386,8 @@ class AdapterConfigService:
     ) -> bool:
         """Deactivate an adapter by removing its runtime instance."""
         try:
-            # Shutdown adapter if it exists
-            if config.adapter_type in adapter_registry.adapters:
-                await adapter_registry.remove_adapter(config.adapter_type)
+            # Shut down the instance activate_adapter made, if there is one (the tenant's own only)
+            await adapter_registry.remove_adapter(str(config.id), tenant_id=config.tenant_id)
             
             config.enabled = False
             await self.db.commit()
