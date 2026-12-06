@@ -25,6 +25,7 @@ from schemas.iam import (
     IAMCommunicationPatterns, IAMErrorLog
 )
 from core import background_tasks
+from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -835,7 +836,7 @@ class IAMService:
                     return
 
                 # Check if message has expired
-                if message.expires_at and message.expires_at < datetime.utcnow():
+                if message.expires_at and as_utc(message.expires_at) < utc_now():
                     message.status = IAMMessageStatus.EXPIRED
                     await session.commit()
                     return

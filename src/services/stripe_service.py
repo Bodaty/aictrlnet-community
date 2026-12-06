@@ -43,6 +43,7 @@ PLAN_PRICE_MAP_ANNUAL = {
 
 # Plans a customer can buy by card (core/plan_catalog.py).
 from core.plan_catalog import SELF_SERVE_PLANS  # noqa: E402
+from core.utc import as_utc, utc_now
 
 BILLABLE_STATUSES = (
     SubscriptionStatus.ACTIVE,
@@ -181,7 +182,7 @@ class StripeService:
             and not existing.stripe_subscription_id
             and existing.trial_end
         ):
-            remaining_seconds = (existing.trial_end - datetime.utcnow()).total_seconds()
+            remaining_seconds = (as_utc(existing.trial_end) - utc_now()).total_seconds()
             if remaining_seconds > 0:
                 trial_days = max(int(remaining_seconds // 86400) + 1, 1)
 
@@ -958,7 +959,7 @@ class StripeService:
             subscription.payment_failed_at = datetime.utcnow()
 
         # Calculate how long payment has been failing
-        days_overdue = (datetime.utcnow() - subscription.payment_failed_at).days
+        days_overdue = (utc_now() - as_utc(subscription.payment_failed_at)).days
 
         # Grace period: allow access for 7 days after first failure
         # After that, downgrade to community

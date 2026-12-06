@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import bind_session_tenant, get_session_maker
 from core.tenant_context import set_current_tenant_id
+from core.utc import as_utc
 
 
 async def bind_request_tenant(db: AsyncSession, tenant_id: Optional[str]) -> None:
@@ -97,7 +98,7 @@ async def tenant_of_api_key(raw_key: str) -> Optional[str]:
         tenants = []
         now = datetime.utcnow()
         for key, tenant_id in rows:
-            if key.expires_at and key.expires_at < now:
+            if key.expires_at and as_utc(key.expires_at) < as_utc(now):
                 continue
             if verifier._verify_key_hash(raw_key, key.key_hash, bytes.fromhex(key.key_salt)):
                 tenants.append(tenant_id)

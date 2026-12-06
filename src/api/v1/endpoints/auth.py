@@ -81,6 +81,7 @@ from schemas.mfa import (
     MFAEnrollStartRequest, MFAEnrollStartResponse, MFAEnrollCompleteRequest, MFAEnrollCompleteResponse,
 )
 from schemas.user import UserCreate
+from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -465,7 +466,7 @@ async def read_users_me(
 
     if trial_sub and trial_sub.trial_end:
         now = datetime.utcnow()
-        trial_active = trial_sub.status == SubscriptionStatus.TRIALING and trial_sub.trial_end > now
+        trial_active = trial_sub.status == SubscriptionStatus.TRIALING and as_utc(trial_sub.trial_end) > as_utc(now)
         trial_days = trial_days_left(trial_sub.trial_end, now) if trial_active else 0
         trial_end_str = trial_sub.trial_end.isoformat()
 
@@ -647,7 +648,7 @@ async def confirm_password_reset(
         )
     
     # Check if token is expired
-    if user.password_reset_expires and user.password_reset_expires < datetime.utcnow():
+    if user.password_reset_expires and as_utc(user.password_reset_expires) < utc_now():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Reset token has expired"

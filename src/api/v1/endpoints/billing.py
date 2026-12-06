@@ -31,6 +31,7 @@ from schemas.billing import (
 from services.stripe_service import StripeService, SELF_SERVE_PLANS
 from services.trial_code_service import redeem_trial_code, TrialCodeError
 from core.config import get_settings
+from core.utc import as_utc, utc_now
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -124,7 +125,7 @@ async def start_trial(
     trial_used = any(
         sub.stripe_subscription_id
         or sub.status != SubscriptionStatus.TRIALING
-        or (sub.trial_end is not None and sub.trial_end <= now)
+        or (sub.trial_end is not None and as_utc(sub.trial_end) <= as_utc(now))
         for sub in history
     )
     if trial_used:
@@ -143,7 +144,7 @@ async def start_trial(
     trial_days = get_settings().TRIAL_DAYS
     in_app_trial = history[0] if history else None
     if in_app_trial and in_app_trial.trial_end:
-        remaining_seconds = (in_app_trial.trial_end - datetime.utcnow()).total_seconds()
+        remaining_seconds = (as_utc(in_app_trial.trial_end) - utc_now()).total_seconds()
         if remaining_seconds > 0:
             trial_days = max(trial_days, int(remaining_seconds // 86400) + 1)
 

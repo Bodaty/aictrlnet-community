@@ -21,6 +21,7 @@ from api.v1.endpoints._auth_helpers import get_safe_user_id, get_safe_attr
 # Import sub-routers
 from .api_keys import router as api_keys_router
 from .webhooks import router as webhooks_router
+from core.utc import as_utc
 
 router = APIRouter()
 
@@ -101,7 +102,7 @@ async def get_current_user(
             trial_sub = trial_result.scalar_one_or_none()
             if trial_sub and trial_sub.trial_end:
                 now = datetime.utcnow()
-                trial_active = trial_sub.status == SubscriptionStatus.TRIALING and trial_sub.trial_end > now
+                trial_active = trial_sub.status == SubscriptionStatus.TRIALING and as_utc(trial_sub.trial_end) > as_utc(now)
                 trial_days_remaining = trial_days_left(trial_sub.trial_end, now) if trial_active else 0
                 trial_end_str = trial_sub.trial_end.isoformat()
         except Exception:

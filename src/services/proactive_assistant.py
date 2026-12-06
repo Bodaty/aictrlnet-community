@@ -18,6 +18,7 @@ from models.community_complete import WorkflowInstance
 from services.pattern_learning_service import PatternLearningService
 from services.knowledge.knowledge_retrieval_service import KnowledgeRetrievalService
 from services.knowledge.system_manifest_service import SystemManifestService
+from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -452,7 +453,7 @@ class ProactiveAssistant:
 
         # Show if conversation has been idle
         if session.last_activity:
-            idle_time = (datetime.utcnow() - session.last_activity).total_seconds()
+            idle_time = (utc_now() - as_utc(session.last_activity)).total_seconds()
             if idle_time > 30:  # 30 seconds idle
                 return True
 

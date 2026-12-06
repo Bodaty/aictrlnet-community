@@ -20,6 +20,7 @@ from core.usage_tracker import get_usage_tracker
 from core.security import get_current_active_user
 from core.config import get_settings
 from core.tenant_context import get_current_tenant_id, DEFAULT_TENANT_ID
+from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ class EnforcementMiddleware(BaseHTTPMiddleware):
                 )
                 trial = result.scalar_one_or_none()
 
-                if trial and trial.trial_end and trial.trial_end < datetime.utcnow():
+                if trial and trial.trial_end and as_utc(trial.trial_end) < utc_now():
                     # Expire the trial
                     trial.status = SubscriptionStatus.EXPIRED
                     user.edition = "trial_expired"

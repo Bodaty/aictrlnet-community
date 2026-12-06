@@ -14,6 +14,7 @@ from schemas import (
     APIKeyCreate, APIKeyResponse, APIKeyCreateResponse,
     APIKeyUpdate, APIKeyListResponse
 )
+from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +240,7 @@ class APIKeyService:
         # Check each potential key
         for api_key in potential_keys:
             # Check expiration
-            if api_key.expires_at and api_key.expires_at < datetime.utcnow():
+            if api_key.expires_at and as_utc(api_key.expires_at) < utc_now():
                 continue
             
             # Verify the key hash

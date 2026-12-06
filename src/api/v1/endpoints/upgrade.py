@@ -28,6 +28,7 @@ from schemas.upgrade import (
     LimitOverrideRequest,
     LimitOverrideResponse
 )
+from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ async def start_feature_trial(
         existing_trial = result.scalar_one_or_none()
 
         # If trial exists and is still valid, return it (idempotent)
-        if existing_trial and existing_trial.expires_at > datetime.utcnow():
+        if existing_trial and as_utc(existing_trial.expires_at) > utc_now():
             enforcer = LicenseEnforcer(db)
             return TrialResponse(
                 trial_id=str(existing_trial.id),

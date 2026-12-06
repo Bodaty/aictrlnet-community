@@ -31,6 +31,7 @@ from events.event_bus import event_bus
 from core import background_tasks
 from core.database import get_session_maker
 from core.tenant_context import get_current_tenant_id
+from core.utc import as_utc
 
 logger = logging.getLogger(__name__)
 
@@ -771,7 +772,7 @@ class WorkflowExecutionService:
 
                 completed_at = datetime.utcnow()
                 duration_ms = int(
-                    (completed_at - execution.started_at).total_seconds() * 1000
+                    (as_utc(completed_at) - as_utc(execution.started_at)).total_seconds() * 1000
                 )
                 final_values = {
                     "completed_at": completed_at,

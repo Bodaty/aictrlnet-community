@@ -7,6 +7,7 @@ from collections import defaultdict
 
 from .models import Component, ComponentStatus, ComponentType, ComponentEvent
 from .auth import component_auth
+from core.utc import as_utc
 
 
 class ComponentRegistry:
@@ -258,7 +259,7 @@ class ComponentRegistry:
             
             for component_id, component in self.components.items():
                 if component.last_heartbeat:
-                    time_since_heartbeat = (now - component.last_heartbeat).total_seconds() / 60
+                    time_since_heartbeat = (as_utc(now) - as_utc(component.last_heartbeat)).total_seconds() / 60
                     if time_since_heartbeat > inactive_threshold_minutes:
                         component.status = ComponentStatus.INACTIVE
                         inactive_ids.append(component_id)
