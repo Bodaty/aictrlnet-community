@@ -131,6 +131,16 @@ class NodeRegistry:
             return self._custom_nodes[custom_type]
         return self._node_classes.get(config.type)
 
+    def pending_reason(self, config: NodeConfig) -> Optional[str]:
+        """Why a step can't run yet, if its node is pending (a class that sets PENDING_REASON)."""
+        node_class = self.resolve_node_class(config)
+        return getattr(node_class, "PENDING_REASON", None) if node_class else None
+
+    @staticmethod
+    def _offered(node_class) -> bool:
+        """A pending node stays registered, so a saved step gets its reason, but nothing offers it."""
+        return not getattr(node_class, "PENDING_REASON", None)
+
     def create_node(self, config: NodeConfig) -> BaseNode:
         """Create a node instance from configuration."""
         # Check for custom node first
@@ -147,10 +157,14 @@ class NodeRegistry:
         
         return node_class(config)
     
+    def get_registered_node_types(self) -> List[str]:
+        """Every type a saved step can resolve to, pending ones included (they are refused at run time)."""
+        return [nt.value for nt in self._node_classes] + list(self._custom_nodes)
+
     def get_available_node_types(self) -> List[str]:
         """Get list of available node types."""
-        types = [nt.value for nt in self._node_classes.keys()]
-        types.extend(self._custom_nodes.keys())
+        types = [nt.value for nt, cls in self._node_classes.items() if self._offered(cls)]
+        types.extend(name for name, cls in self._custom_nodes.items() if self._offered(cls))
         return types
     
     def get_node_info(self, node_type: str) -> Dict[str, Any]:
@@ -186,6 +200,8 @@ class NodeRegistry:
         
         # Add standard node types
         for node_type, node_class in self._node_classes.items():
+            if not self._offered(node_class):
+                continue
             node_types.append({
                 "id": node_type.value,
                 "name": node_type.value.replace("_", " ").title(),
@@ -196,6 +212,8 @@ class NodeRegistry:
         
         # Add custom nodes
         for name, node_class in self._custom_nodes.items():
+            if not self._offered(node_class):
+                continue
             node_types.append({
                 "id": name,
                 "name": name.replace("_", " ").title(),
@@ -221,7 +239,7 @@ class NodeRegistry:
         # Categorize standard nodes
         for node_type, node_class in self._node_classes.items():
             category = self._get_node_category(node_type)
-            if category in catalog:
+            if category in catalog and self._offered(node_class):
                 catalog[category].append({
                     "id": node_type.value,
                     "name": node_type.value.replace("_", " ").title(),
@@ -232,7 +250,7 @@ class NodeRegistry:
         # Categorize custom nodes
         for name, node_class in self._custom_nodes.items():
             category = self._get_custom_node_category(name)
-            if category in catalog:
+            if category in catalog and self._offered(node_class):
                 catalog[category].append({
                     "id": name,
                     "name": name.replace("_", " ").title(),

@@ -2822,7 +2822,7 @@ ENTERPRISE_TOOLS = [
     # ==== Wave 7 B3.3 — Federation Management ====
     {
         "name": "register_federated_peer",
-        "description": "Register a federated AICtrlNet peer for cross-instance workflows.",
+        "description": "Register a federated AICtrlNet peer (platform operator only). shared_secret is the peer's API key for this platform; it is stored encrypted and never returned.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2830,17 +2830,17 @@ ENTERPRISE_TOOLS = [
                 "peer_name": {"type": "string"},
                 "shared_secret": {"type": "string"},
             },
-            "required": ["peer_url", "peer_name"],
+            "required": ["peer_url", "peer_name", "shared_secret"],
         },
     },
     {
         "name": "list_federated_peers",
-        "description": "List federated peers this instance is connected to.",
+        "description": "List federated peers this instance is connected to (platform operator only; keys are never returned).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "discover_federated_capabilities",
-        "description": "Discover what a federated peer can do (its tool + adapter catalog).",
+        "description": "Check that a federated peer is reachable and show the capabilities recorded for it (platform operator only).",
         "inputSchema": {
             "type": "object",
             "properties": {"peer_id": {"type": "string"}},
@@ -2849,7 +2849,7 @@ ENTERPRISE_TOOLS = [
     },
     {
         "name": "share_resource_with_peer",
-        "description": "Share a resource (workflow / template / agent) with a federated peer.",
+        "description": "Share a resource with a federated peer. Not available yet: the tool refuses with that message.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -32,13 +32,18 @@ from services.workflow_execution import WorkflowExecutionService
 TENANT = f"t-{uuid.uuid4().hex[:12]}"
 STEP_TYPE = "b2CancelTestStep"
 ran = []
+# Set once the test's cancel has committed. A step with "fail_after_cancel" waits for it, so its failure
+# comes after the cancel however slowly the cancel runs (a sleep let a loaded gate fail the step first).
+# Made per test by the step_type fixture: an Event binds to the loop that first waits on it.
+cancel_landed = None
 
 
 class _Step(BaseNode):
     async def execute(self, input_data, context):
         ran.append(self.config.id)
         await asyncio.sleep(self.config.parameters.get("sleep", 0))
-        if self.config.parameters.get("fail"):
+        if self.config.parameters.get("fail_after_cancel"):
+            await asyncio.wait_for(cancel_landed.wait(), 30)
             raise RuntimeError("step failed after the run was cancelled")
         return {self.config.id: "done"}
 
@@ -59,7 +64,9 @@ async def step_type():
     )
     saved = database._async_session_maker
     database._async_session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    global cancel_landed
     ran.clear()
+    cancel_landed = asyncio.Event()
     node_registry.register_custom_node(STEP_TYPE, _Step)
     yield
     node_registry._custom_nodes.pop(STEP_TYPE, None)
@@ -171,10 +178,11 @@ async def test_cancelled_run_publishes_no_failed_event(step_type, workflows, mon
 
     monkeypatch.setattr(event_bus, "publish", recording_publish)
     execution_id = await _start(
-        workflows, _sequence(("s1", {}), ("s2", {"sleep": 0.5, "fail": True}), ("s3", {}))
+        workflows, _sequence(("s1", {}), ("s2", {"fail_after_cancel": True}), ("s3", {}))
     )
     await _wait_until_running("s2")
     await _cancel(execution_id)
+    cancel_landed.set()
     await _finish()
 
     status, nodes = await _state(execution_id)

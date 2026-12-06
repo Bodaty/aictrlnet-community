@@ -62,7 +62,8 @@ BUSINESS_ROWS = [
 ENTERPRISE_ROWS = [
     Row("enhancedAdapter", {"adapters": [{"id": "tier-a", "type": "postgresql"}]}, note="A-13"),
     Row("orchestration", {"workflows": [{"workflow_id": "tier-a"}], "pattern": "saga"}, note="A-13"),
-    Row("federation", {"target_tenants": ["default-tenant"]}, note="A-13"),
+    Row("federation", {"target_tenants": ["default-tenant"]}, raises=ValueError,
+        match="Federation steps aren't available yet", note="pending (Bobby, 6 Dec 2026): refuses clearly"),
 ]
 
 ROWS = COMMUNITY_ROWS

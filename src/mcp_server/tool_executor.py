@@ -4507,6 +4507,9 @@ _CALLER_AWARE_TOOLS = frozenset({
     "set_workflow_autonomy",
     "set_agent_autonomy",
     "configure_agent_identity",
+    "register_federated_peer",
+    "list_federated_peers",
+    "discover_federated_capabilities",
 })
 
 
@@ -6403,75 +6406,77 @@ async def _handle_set_notification_frequency(
 
 
 # ---- B3.3 Federation ----
+# Federated instances are the platform's own peers: like the REST federation routes, only the
+# platform operator (a superuser) registers, lists or probes them, and a peer's key is never
+# returned. Sharing a resource with a peer has nothing behind it yet, so that tool refuses and says so.
 
-async def _handle_register_federated_peer(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
-) -> Dict[str, Any]:
+FEDERATED_SHARING_NOT_AVAILABLE = "Sharing with a federated instance isn't available yet."
+
+
+def _federation_service(db: AsyncSession, caller: Optional["MCPCaller"], user_id: str):
+    if not _principal(caller, user_id).is_superuser:
+        raise ToolExecutionError("Federated instances are managed by the platform operator only")
     _ensure_enterprise_sys_path()
     try:
         from aictrlnet_enterprise.services.federation import FederationService  # type: ignore
-        svc = FederationService(db)
-        method = getattr(svc, "register_peer", None) or getattr(svc, "add_peer", None)
-        if method:
-            result = await method(
-                peer_url=arguments["peer_url"], peer_name=arguments["peer_name"],
-                shared_secret=arguments.get("shared_secret"),
-            )
-            return {"peer": _pa_dump(result)}
-    except Exception:
-        pass
-    return {"status": "feature_pending", "available": False}
+    except ImportError:
+        raise ToolExecutionError("Federation is an Enterprise feature")
+    return FederationService(db)
+
+
+def _federated_peer(instance) -> Dict[str, Any]:
+    """A peer as the tools show it: never its key."""
+    status = getattr(instance, "status", None)
+    return {
+        "id": str(instance.id),
+        "name": instance.name,
+        "base_url": instance.base_url,
+        "status": getattr(status, "value", status),
+        "capabilities": instance.capabilities or {},
+    }
+
+
+async def _handle_register_federated_peer(
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
+) -> Dict[str, Any]:
+    svc = _federation_service(db, caller, user_id)
+    if not arguments.get("shared_secret"):
+        raise ToolExecutionError("shared_secret is required: the peer's API key for this platform")
+    try:
+        instance = await svc.create_instance(
+            name=arguments["peer_name"], base_url=arguments["peer_url"], api_key=arguments["shared_secret"])
+    except ValueError as exc:
+        raise ToolExecutionError(str(exc))
+    return {"peer": _federated_peer(instance)}
 
 
 async def _handle_list_federated_peers(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
-    _ensure_enterprise_sys_path()
-    try:
-        from aictrlnet_enterprise.services.federation import FederationService  # type: ignore
-        svc = FederationService(db)
-        method = getattr(svc, "list_peers", None) or getattr(svc, "get_peers", None)
-        if method:
-            return {"peers": _pa_dump(await method())}
-    except Exception:
-        pass
-    return {"peers": [], "available": False, "status": "feature_pending"}
+    svc = _federation_service(db, caller, user_id)
+    return {"peers": [_federated_peer(i) for i in await svc.list_instances()]}
 
 
 async def _handle_discover_federated_capabilities(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
-    _ensure_enterprise_sys_path()
-    try:
-        from aictrlnet_enterprise.services.federation import FederationService  # type: ignore
-        svc = FederationService(db)
-        method = getattr(svc, "discover_capabilities", None)
-        if method:
-            return {"capabilities": _pa_dump(await method(peer_id=arguments["peer_id"]))}
-    except Exception:
-        pass
-    return {"status": "feature_pending", "available": False}
+    svc = _federation_service(db, caller, user_id)
+    instance = await svc.get_instance(arguments["peer_id"])
+    if instance is None:
+        raise ToolExecutionError(f"Federated instance {arguments['peer_id']} not found")
+    reachable = await svc._test_connection(instance)
+    return {"peer_id": str(instance.id), "reachable": bool(reachable),
+            "capabilities": instance.capabilities or {}}
 
 
 async def _handle_share_resource_with_peer(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
-    _ensure_enterprise_sys_path()
-    try:
-        from aictrlnet_enterprise.services.federation import FederationService  # type: ignore
-        svc = FederationService(db)
-        method = getattr(svc, "share_resource", None)
-        if method:
-            result = await method(
-                peer_id=arguments["peer_id"],
-                resource_type=arguments["resource_type"],
-                resource_id=arguments["resource_id"],
-                permissions=arguments.get("permissions") or ["read"],
-            )
-            return {"shared": _pa_dump(result)}
-    except Exception:
-        pass
-    return {"status": "feature_pending", "available": False}
+    raise ToolExecutionError(FEDERATED_SHARING_NOT_AVAILABLE)
 
 
 # ---- B3.4 Template versioning ----

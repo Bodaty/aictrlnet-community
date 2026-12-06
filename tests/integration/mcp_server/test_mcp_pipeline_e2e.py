@@ -353,6 +353,7 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
     """v11.4 hero: one call returns adapter_id + research + poll_tool name.
     Background generation is kicked off via asyncio.create_task."""
     db = _StubDB()
+    generated = []
 
     # Stub the two services the handler reaches for
     class _StubResearch:
@@ -375,7 +376,8 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
                     "name": kwargs.get("name")}
 
         async def generate_adapter(self, **kwargs):
-            # Background — pipeline doesn't await this
+            # Background: the call returns before this runs.
+            generated.append((self.db, kwargs))
             return {"status": "approved"}
 
     # The handler imports these from aictrlnet_business.services.*
@@ -394,14 +396,23 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
                         "aictrlnet_business.services.generated_adapter_service",
                         mod_adapter)
 
-    # core.database.AsyncSessionLocal — used by the background task factory
+    # The background generation opens its own session from core.database and binds
+    # it to the request's tenant; stub exactly those two names.
+    bg_db = _StubDB()
+    bound = []
+
     class _FakeSessionCM:
-        async def __aenter__(self): return _StubDB()
+        async def __aenter__(self): return bg_db
         async def __aexit__(self, *a): pass
 
     mod_db = types.ModuleType("core.database")
-    mod_db.AsyncSessionLocal = lambda: _FakeSessionCM()
+    mod_db.get_session_maker = lambda: (lambda: _FakeSessionCM())
+    mod_db.bind_session_tenant = lambda session, tenant_id: bound.append((session, tenant_id))
     monkeypatch.setitem(sys.modules, "core.database", mod_db)
+
+    import logging
+    from core import background_tasks
+    from core.tenant_context import _current_tenant_id
 
     h = MCPProtocolHandler(
         tools_registry=_full_registry(),
@@ -409,7 +420,24 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
     )
     h.plan_service = _FakePlanService("business")
 
-    resp = await _call_tool(h, "self_extend", {"api_name": "example-api"})
+    # The request's tenant, as the auth middleware sets it.
+    token = _current_tenant_id.set("t1")
+    failures = []
+
+    class _GenerationFailures(logging.Handler):
+        def emit(self, record):
+            if "Background self_extend generation failed" in record.getMessage():
+                failures.append(record.getMessage())
+
+    catcher = _GenerationFailures()
+    tool_logger = logging.getLogger(tool_executor.__name__)
+    tool_logger.addHandler(catcher)
+    try:
+        resp = await _call_tool(h, "self_extend", {"api_name": "example-api"})
+        await asyncio.wait_for(asyncio.gather(*background_tasks.pending()), timeout=5)
+    finally:
+        tool_logger.removeHandler(catcher)
+        _current_tenant_id.reset(token)
     result = resp["result"]
     assert result["isError"] is False
     body = json.loads(result["content"][0]["text"])
@@ -420,8 +448,77 @@ async def test_self_extend_returns_adapter_id_and_poll_tool(monkeypatch):
     assert body["research"]["capabilities_count"] == 1
     assert body["research"]["confidence"] == 0.9
 
-    # Let background task settle so it doesn't leak into the next test
-    await asyncio.sleep(0.01)
+    # The background generation ran, on its own session, bound to the request's tenant.
+    assert failures == []
+    assert bound == [(bg_db, "t1")]
+    assert len(generated) == 1
+    gen_db, gen_kwargs = generated[0]
+    assert gen_db is bg_db
+    assert gen_kwargs["adapter_id"] == "adapter-123"
+    assert gen_kwargs["api_name"] == "example-api"
+
+
+@pytest.mark.asyncio
+async def test_generate_adapter_background_runs_under_the_request_tenant(monkeypatch):
+    """generate_adapter's background generation opens its own session, binds it to the
+    request's tenant and runs; a failure there is only logged, so the test fails on that log."""
+    import logging
+    import sys
+    import types
+    from core import background_tasks
+    from core.tenant_context import _current_tenant_id
+
+    bg_db = _StubDB()
+    bound, generated, failures = [], [], []
+
+    class _StubAdapterSvc:
+        def __init__(self, db):
+            self.db = db
+
+        async def create_generated_adapter(self, **kwargs):
+            return {"id": "adapter-456", "status": "researching", "name": kwargs.get("name")}
+
+        async def generate_adapter(self, **kwargs):
+            generated.append((self.db, kwargs))
+            return {"status": "approved"}
+
+    mod_adapter = types.ModuleType("aictrlnet_business.services.generated_adapter_service")
+    mod_adapter.GeneratedAdapterService = _StubAdapterSvc
+    monkeypatch.setitem(sys.modules, "aictrlnet_business.services.generated_adapter_service", mod_adapter)
+
+    class _FakeSessionCM:
+        async def __aenter__(self): return bg_db
+        async def __aexit__(self, *a): pass
+
+    mod_db = types.ModuleType("core.database")
+    mod_db.get_session_maker = lambda: (lambda: _FakeSessionCM())
+    mod_db.bind_session_tenant = lambda session, tenant_id: bound.append((session, tenant_id))
+    monkeypatch.setitem(sys.modules, "core.database", mod_db)
+
+    class _GenerationFailures(logging.Handler):
+        def emit(self, record):
+            if "Background generate_adapter failed" in record.getMessage():
+                failures.append(record.getMessage())
+
+    catcher = _GenerationFailures()
+    tool_logger = logging.getLogger(tool_executor.__name__)
+    tool_logger.addHandler(catcher)
+    token = _current_tenant_id.set("t2")
+    try:
+        answer = await tool_executor._handle_generate_adapter(
+            {"name": "Example", "api_name": "example-api", "base_url": "https://api.example.com",
+             "auth_type": "bearer", "capabilities": [{"name": "list_items"}]},
+            _StubDB(), "u1")
+        await asyncio.wait_for(asyncio.gather(*background_tasks.pending()), timeout=5)
+    finally:
+        tool_logger.removeHandler(catcher)
+        _current_tenant_id.reset(token)
+
+    assert answer["adapter_id"] == "adapter-456"
+    assert failures == []
+    assert bound == [(bg_db, "t2")]
+    assert len(generated) == 1 and generated[0][0] is bg_db
+    assert generated[0][1]["adapter_id"] == "adapter-456"
 
 
 @pytest.mark.asyncio

@@ -82,6 +82,9 @@ class NodeExecutor:
                 node_instance.context["is_cancelled"] = is_cancelled
 
         try:
+            # A step whose node is pending refuses the run before any step acts.
+            self._refuse_pending_steps(workflow_instance)
+
             # Load previous state if resuming
             previous_state = await self.state_manager.load_workflow_state(workflow_instance)
             if previous_state and workflow_instance.status == "resuming":
@@ -198,6 +201,14 @@ class NodeExecutor:
             
             raise
     
+    @staticmethod
+    def _refuse_pending_steps(workflow_instance: WorkflowInstance) -> None:
+        for node_instance in workflow_instance.node_instances.values():
+            reason = node_registry.pending_reason(node_instance.node_config)
+            if reason:
+                name = node_instance.node_config.name or node_instance.id
+                raise ValueError(f"Step '{name}' can't run: {reason}")
+
     async def _persist_node_execution_status(
         self,
         node_instance: NodeInstance,
