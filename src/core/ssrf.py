@@ -346,6 +346,47 @@ def pin_user_client(client):
     )
 
 
+def pin_user_client_sync(client):
+    """As pin_user_client, for a synchronous httpx.Client (httpx-secure wraps only AsyncClient).
+
+    Each request's host is checked (check_user_host) and the request goes to the address the
+    check approved: the URL carries that address, while the Host header (set when the request
+    was built) and the TLS server name stay the original name, so the certificate is still
+    verified for it. Returns the same client.
+    """
+
+    def _pin(request):
+        url = request.url
+        port = url.port or (443 if url.scheme == "https" else 80)
+        address = check_user_host(url.host, port)
+        if address != url.host:
+            request.url = url.copy_with(host=address)
+            request.extensions["sni_hostname"] = url.host
+
+    client.event_hooks["request"].append(_pin)
+    return client
+
+
+async def open_pinned_socket(address: str, port: int, timeout=None) -> socket.socket:
+    """A TCP socket connected to ``address``, the IP a check returned (check_user_host).
+
+    For a client that takes a connected socket (aiosmtplib) and would otherwise look the name up
+    again itself, after the check. ``address`` must be an IP: a name would be resolved here,
+    unchecked.
+    """
+    import asyncio
+
+    ip = ipaddress.ip_address(address)
+    sock = socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    try:
+        await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock, (str(ip), int(port))), timeout)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
 def pin_outbound_client(client):
     """Wrap an httpx.AsyncClient so every request connects to a validated IP.
 

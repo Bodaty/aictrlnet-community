@@ -5,7 +5,7 @@ import logging
 from typing import Any, Dict, List, Optional
 import aiosmtplib
 
-from core.ssrf import check_user_host
+from core import ssrf
 import httpx
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -78,11 +78,32 @@ class EmailAdapter(BaseAdapter):
         return host.strip().lower() != operator_host
 
     def _check_smtp_host(self) -> None:
-        """Checked again before every connection, so a DNS answer that changes after the
-        first check is caught. aiosmtplib can't dial a pinned address and still verify
-        TLS for the name, so a change between this check and the connect is not."""
+        """Refuse a user's host when the adapter is built; each connection checks it again."""
         if self._user_supplied_host:
-            check_user_host(self.smtp_host, int(self.smtp_port or 0))
+            ssrf.check_user_host(self.smtp_host, int(self.smtp_port or 0))
+
+    async def _smtp_client(self, timeout: Optional[float] = None) -> aiosmtplib.SMTP:
+        """The SMTP client for this adapter's server.
+
+        A user's host is checked again and dialled at the address the check approved
+        (core/ssrf.py): aiosmtplib gets that socket and the name, and TLS, implicit or STARTTLS,
+        verifies the certificate for the name. Giving aiosmtplib the name alone let it look the
+        name up a second time, so a DNS answer that changed after the check moved the connection
+        and the login (5 Dec 2026). The deployment's own SMTP_HOST is dialled by name.
+        """
+        options: Dict[str, Any] = {"hostname": self.smtp_host, "use_tls": self.smtp_use_tls}
+        if timeout is not None:
+            options["timeout"] = timeout
+        if not self._user_supplied_host:
+            return aiosmtplib.SMTP(port=self.smtp_port, **options)
+        port = int(self.smtp_port or 0)
+        address = ssrf.check_user_host(self.smtp_host, port)
+        sock = await ssrf.open_pinned_socket(address, port, timeout=timeout or 60)
+        try:
+            return aiosmtplib.SMTP(sock=sock, **options)
+        except BaseException:
+            sock.close()
+            raise
 
     async def initialize(self) -> None:
         """Initialize the email adapter."""
@@ -97,12 +118,7 @@ class EmailAdapter(BaseAdapter):
         
         # Test SMTP connection
         try:
-            self._check_smtp_host()
-            async with aiosmtplib.SMTP(
-                hostname=self.smtp_host,
-                port=self.smtp_port,
-                use_tls=self.smtp_use_tls
-            ) as smtp:
+            async with await self._smtp_client() as smtp:
                 await smtp.login(self.smtp_username, self.smtp_password)
                 
             logger.info(f"Email adapter initialized with {self.smtp_host}:{self.smtp_port}")
@@ -337,12 +353,7 @@ class EmailAdapter(BaseAdapter):
             # Send email
             all_recipients = to_addresses + cc_addresses + bcc_addresses
             
-            self._check_smtp_host()
-            async with aiosmtplib.SMTP(
-                hostname=self.smtp_host,
-                port=self.smtp_port,
-                use_tls=self.smtp_use_tls
-            ) as smtp:
+            async with await self._smtp_client() as smtp:
                 await smtp.login(self.smtp_username, self.smtp_password)
                 await smtp.send_message(msg, recipients=all_recipients)
             
@@ -561,13 +572,7 @@ class EmailAdapter(BaseAdapter):
     async def _perform_health_check(self) -> Dict[str, Any]:
         """Perform email adapter health check."""
         try:
-            self._check_smtp_host()
-            async with aiosmtplib.SMTP(
-                hostname=self.smtp_host,
-                port=self.smtp_port,
-                use_tls=self.smtp_use_tls,
-                timeout=5
-            ) as smtp:
+            async with await self._smtp_client(timeout=5) as smtp:
                 await smtp.login(self.smtp_username, self.smtp_password)
             
             return {

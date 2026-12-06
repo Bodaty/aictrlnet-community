@@ -17,10 +17,24 @@ from adapters.models import AdapterCategory, AdapterConfig, AdapterRequest
 @pytest.fixture(autouse=True)
 def _smtp_host_resolves(monkeypatch):
     """The SMTP host resolves to a public address without DNS (unit tests run with outside DNS blocked,
-    tests/smoke_common/unit_dns_guard.py). Only resolution is stubbed: the user-host check still runs."""
+    tests/smoke_common/unit_dns_guard.py). Only resolution and the dial are stubbed: the user-host check still runs."""
     from core import ssrf
 
     monkeypatch.setattr(ssrf, "_resolve", lambda host: {"93.184.216.34"})
+
+    # The adapter dials the checked address itself (core.ssrf.open_pinned_socket); hand it one end of
+    # a local socket pair instead, so nothing connects. FakeSMTP takes the socket and never uses it.
+    import socket
+    ends = socket.socketpair()
+
+    async def pinned(address, port, timeout=None):
+        assert address == "93.184.216.34"
+        return ends[0]
+
+    monkeypatch.setattr(ssrf, "open_pinned_socket", pinned)
+    yield
+    for end in ends:
+        end.close()
 
 
 def _smtp_adapter():

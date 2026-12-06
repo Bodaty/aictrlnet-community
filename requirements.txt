@@ -34,7 +34,7 @@ aiocache==0.12.2
 redis==5.0.1
 websockets==12.0
 aiohttp==3.9.1
-aiosmtplib==3.0.1
+aiosmtplib==4.0.2  # 4.x: a pre-connected socket with TLS verified for the hostname (SMTP pinning, core/ssrf.py)
 
 # Scheduling
 croniter>=1.4.1
