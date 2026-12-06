@@ -99,3 +99,12 @@ def ai_step_out_of_trial(monkeypatch):
         return OrgLLMSettings(trial_mode=False)
 
     monkeypatch.setattr("llm.org_llm_settings.get_org_llm_settings", out_of_trial)
+
+
+@pytest.fixture(autouse=True)
+def _outside_dns_blocked():
+    """Resolving an outside name fails in every unit test, on every lane (smoke_common/unit_dns_guard.py)."""
+    from smoke_common.unit_dns_guard import outside_dns_blocked
+
+    with outside_dns_blocked():
+        yield

@@ -14,6 +14,15 @@ from adapters.implementations.communication.email_adapter import EmailAdapter
 from adapters.models import AdapterCategory, AdapterConfig, AdapterRequest
 
 
+@pytest.fixture(autouse=True)
+def _smtp_host_resolves(monkeypatch):
+    """The SMTP host resolves to a public address without DNS (unit tests run with outside DNS blocked,
+    tests/smoke_common/unit_dns_guard.py). Only resolution is stubbed: the user-host check still runs."""
+    from core import ssrf
+
+    monkeypatch.setattr(ssrf, "_resolve", lambda host: {"93.184.216.34"})
+
+
 def _smtp_adapter():
     return EmailAdapter(AdapterConfig(name="email", category=AdapterCategory.COMMUNICATION,
                                       credentials={"smtp_host": "smtp.sendgrid.net", "smtp_username": "apikey",

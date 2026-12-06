@@ -99,6 +99,15 @@ async def test_doc_generation_stages_into_the_run_tenant_folder(staged_dir):
 
 # -- the email adapter, both paths ------------------------------------------------------------------
 
+@pytest.fixture
+def smtp_host_resolves(monkeypatch):
+    """The SMTP host resolves to a public address without DNS (unit tests run with outside DNS blocked,
+    tests/smoke_common/unit_dns_guard.py). Only resolution is stubbed: the user-host check still runs."""
+    from core import ssrf
+
+    monkeypatch.setattr(ssrf, "_resolve", lambda host: {"93.184.216.34"})
+
+
 def _request(attachments, tenant="tenant-a"):
     return AdapterRequest(capability="send_email",
                           parameters={"to": "person@example.org", "subject": "Your report", "body": "Attached.",
@@ -150,7 +159,7 @@ async def test_sendgrid_refuses_another_tenants_file_and_sends_nothing(staged_di
 
 
 @pytest.mark.asyncio
-async def test_smtp_builds_a_mixed_message_with_the_staged_file(staged_dir, monkeypatch):
+async def test_smtp_builds_a_mixed_message_with_the_staged_file(staged_dir, smtp_host_resolves, monkeypatch):
     fid = _stage("tenant-a")
     sent = {}
 
@@ -171,8 +180,6 @@ async def test_smtp_builds_a_mixed_message_with_the_staged_file(staged_dir, monk
             sent["msg"] = msg
 
     monkeypatch.setattr(mod.aiosmtplib, "SMTP", FakeSMTP)
-    # The destination check is tested in test_outbound_url_checks_3; this host doesn't resolve.
-    monkeypatch.setattr(mod, "check_user_host", lambda host, port: host)
     adapter = EmailAdapter(AdapterConfig(name="email", category=AdapterCategory.COMMUNICATION,
                                          credentials={"smtp_host": "smtp.example.com", "smtp_username": "u",
                                                       "smtp_password": "p", "from_email": "noreply@example.com"}))

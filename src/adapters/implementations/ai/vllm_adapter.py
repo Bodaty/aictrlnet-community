@@ -178,24 +178,28 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
             return []
 
         try:
-            response = await self.client.get("/models")
-            response.raise_for_status()
-            data = response.json()
-            models = []
-            for model in data.get("data", []):
-                model_id = model.get("id", "")
-                if not model_id:
-                    continue
-                models.append({
-                    "id": model_id,
-                    "name": model_id,
-                    "capabilities": ["chat", "completion"],
-                    "owned_by": model.get("owned_by"),
-                })
-            return models
+            return await self._fetch_models()
         except Exception as e:
             log_failure(logger, "list vLLM models", e, logging.WARNING)
             return []
+
+    async def _fetch_models(self) -> List[Dict[str, Any]]:
+        """The served models; raises when the server can't be reached or answers an error."""
+        response = await self.client.get("/models")
+        response.raise_for_status()
+        data = response.json()
+        models = []
+        for model in data.get("data", []):
+            model_id = model.get("id", "")
+            if not model_id:
+                continue
+            models.append({
+                "id": model_id,
+                "name": model_id,
+                "capabilities": ["chat", "completion"],
+                "owned_by": model.get("owned_by"),
+            })
+        return models
 
     def get_capabilities(self) -> List[AdapterCapability]:
         return [
@@ -245,7 +249,21 @@ class VLLMAdapter(BaseAdapter, ToolCallingMixin):
 
     async def _handle_list_models(self, request: AdapterRequest) -> AdapterResponse:
         start_time = datetime.utcnow()
-        models = await self.list_models()
+        if self.discovery_only or not self.client:
+            models = []
+        else:
+            try:
+                models = await self._fetch_models()
+            except Exception as e:  # an unreachable server is an error, not an empty success
+                log_failure(logger, "list vLLM models", e, logging.WARNING)
+                return AdapterResponse(
+                    request_id=request.id,
+                    capability=request.capability,
+                    status="error",
+                    error=f"vLLM server at {self.base_url} could not list its models ({type(e).__name__})",
+                    duration_ms=(datetime.utcnow() - start_time).total_seconds() * 1000,
+                    cost=0.0,
+                )
         return AdapterResponse(
             request_id=request.id,
             capability=request.capability,
