@@ -11,6 +11,7 @@ from .workflow_template_service import create_workflow_template_service
 from core.tenant_context import writer_tenant
 from .managed_workflows import refuse_managed_change
 from .workflow_identity import (  # noqa: F401
+    with_stored_governance,
     DefinitionChangeForbidden,
     GrantedWorkflowChangeForbidden,
     ReservedWorkflowName,
@@ -320,7 +321,9 @@ class WorkflowService:
                 update_data["definition"] = regrant_on_admin_update(
                     workflow.definition,
                     merge_definition_update(
-                        workflow.definition, workflow_update.definition.model_dump(exclude_unset=True)),
+                        workflow.definition,
+                        with_stored_governance(workflow.definition,
+                                               workflow_update.definition.model_dump(exclude_unset=True))),
                     actor_is_admin, actor_id)
             workflow.version += 1
         

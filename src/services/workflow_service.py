@@ -40,9 +40,11 @@ class WorkflowService:
         """
         from services.run_as import owner_for
 
-        from services.workflow_identity import check_workflow_name
+        from services.workflow_identity import check_workflow_name, without_governance_claims
 
         check_workflow_name(name, actor_is_admin)
+        # Only the server's governance writes the Q/G/S/M stamp and the curated PHI marker.
+        definition = without_governance_claims(definition)
         tenant_id = writer_tenant(self.db)
         # WorkflowDefinition has no `status` column — liveness is `active: bool` —
         # and its JSON `metadata` column is exposed as `workflow_metadata` because

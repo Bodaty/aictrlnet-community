@@ -50,6 +50,8 @@ from services.workflow_identity import (
     check_workflow_name,
     create_server_managed_trigger,
     grant_if_protected,
+    with_stored_governance,
+    without_governance_claims,
 )
 from services.workflow import (
     AutonomyChangeForbidden,
@@ -464,6 +466,11 @@ async def create_workflow(
                 status_code=400,
                 detail="Either template_id or definition must be provided"
             )
+        # Only the server's governance writes the Q/G/S/M stamp and the curated PHI marker: a client's
+        # claim to either is dropped before Q/G/S/M runs (apply_qgsm skips a stamped definition).
+        from schemas.workflow import WorkflowDefinitionSchema
+
+        workflow_data.definition = WorkflowDefinitionSchema(**without_governance_claims(workflow_data.definition))
         # A phi definition, or a protected template id, is an administrator's to give.
         try:
             check_identity_grant(workflow_data.definition.model_dump(), is_superuser(current_user))
@@ -475,7 +482,6 @@ async def create_workflow(
         t_qgsm = time.monotonic()
         # Fails closed: a Q/G/S/M failure refuses the save (Community has none and saves as before).
         from services.workflow_governance import GovernanceUnavailable, apply_governance
-        from schemas.workflow import WorkflowDefinitionSchema
 
         try:
             qgsm_result = await apply_governance(
@@ -823,7 +829,9 @@ async def update_workflow(
             else:
                 update_data["definition"] = regrant_on_admin_update(
                     workflow.definition,
-                    merge_definition_update(workflow.definition, update_data["definition"]),
+                    merge_definition_update(workflow.definition,
+                                            with_stored_governance(workflow.definition,
+                                                                   update_data["definition"])),
                     is_superuser(current_user), get_safe_user_id(current_user))
         except PhiDefinitionChangeForbidden as e:
             raise HTTPException(status_code=422, detail=str(e))
@@ -1711,7 +1719,8 @@ async def create_manual_workflow(
         workflow_name = request_data.get("name", "Manual Workflow")
         workflow_description = request_data.get("description", "")
         workflow_category = request_data.get("category", "custom")
-        workflow_definition = request_data.get("definition", {})
+        # A client's claim to the Q/G/S/M stamp or the curated PHI marker is dropped (as on create).
+        workflow_definition = without_governance_claims(request_data.get("definition", {}))
         
         # Extract enhancement options
         enhancements = request_data.get("enhancements", {})

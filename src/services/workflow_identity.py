@@ -153,6 +153,80 @@ def without_protected_identity(definition: Any) -> Any:
     return cleaned
 
 
+GOVERNANCE_MARKER_KEY = "governance"
+# What Q/G/S/M writes on a step: quality/governance/monitoring (read as "this step is governed"),
+# ai_governance on an AI step, and the dynamic policy's qgsm_policy.
+NODE_GOVERNANCE_KEYS = ("quality", "governance", "monitoring", "ai_governance", "qgsm_policy")
+
+
+def _without_node_governance(node: Any) -> Any:
+    if not isinstance(node, dict) or not isinstance(node.get("metadata"), dict):
+        return node
+    if not any(k in node["metadata"] for k in NODE_GOVERNANCE_KEYS):
+        return node
+    return {**node, "metadata": {k: v for k, v in node["metadata"].items() if k not in NODE_GOVERNANCE_KEYS}}
+
+
+def without_governance_claims(definition: Any) -> Any:
+    """``definition`` without the keys only the server's governance writes: ``metadata.qgsm_*`` (the
+    Q/G/S/M stamp, which apply_qgsm trusts and then skips the definition), the top-level
+    ``governance`` marker, and each step's ``metadata`` NODE_GOVERNANCE_KEYS (quality/governance/
+    monitoring, which the save-time check reads as "this step is governed", ai_governance and
+    qgsm_policy). The save-time listener calls it on every definition it didn't govern itself."""
+    if hasattr(definition, "model_dump"):
+        definition = definition.model_dump()
+    if not isinstance(definition, dict):
+        return definition
+    cleaned = {k: v for k, v in definition.items() if k != GOVERNANCE_MARKER_KEY}
+    metadata = cleaned.get("metadata")
+    if isinstance(metadata, dict) and any(str(k).startswith("qgsm_") for k in metadata):
+        cleaned["metadata"] = {k: v for k, v in metadata.items() if not str(k).startswith("qgsm_")}
+    if isinstance(cleaned.get("nodes"), list):
+        cleaned["nodes"] = [_without_node_governance(node) for node in cleaned["nodes"]]
+    return cleaned
+
+
+def _with_stored_node_governance(current_nodes: Any, incoming_nodes: list) -> list:
+    """Each incoming step (already stripped) gets back the governance the stored step with the same
+    id carries, only when the step is otherwise unchanged; a new or changed step stays bare, so the
+    save-time check governs it."""
+    stored = {n.get("id"): n for n in (current_nodes or []) if isinstance(n, dict) and n.get("id") is not None}
+    restored = []
+    for node in incoming_nodes:
+        previous = stored.get(node.get("id")) if isinstance(node, dict) else None
+        if previous is None or _without_node_governance(previous) != node:
+            restored.append(node)
+            continue
+        kept = {k: previous["metadata"][k] for k in NODE_GOVERNANCE_KEYS if k in (previous.get("metadata") or {})}
+        restored.append({**node, "metadata": {**(node.get("metadata") or {}), **kept}} if kept else node)
+    return restored
+
+
+def with_stored_governance(current: Any, incoming: Any) -> Any:
+    """An update's ``incoming`` definition with the client's governance claims replaced by what the
+    stored definition (``current``) carries: its ``metadata.qgsm_*`` keys when the update sends
+    ``metadata``, and its marker. The client can neither forge a stamp nor drop a real one."""
+    incoming = without_governance_claims(incoming)
+    if not isinstance(incoming, dict):
+        return incoming
+    if isinstance(current, str):
+        import json
+
+        try:
+            current = json.loads(current)
+        except ValueError:
+            current = None
+    current = current if isinstance(current, dict) else {}
+    stored = {k: v for k, v in (current.get("metadata") or {}).items() if str(k).startswith("qgsm_")}
+    if stored and isinstance(incoming.get("metadata"), dict):
+        incoming = {**incoming, "metadata": {**incoming["metadata"], **stored}}
+    if GOVERNANCE_MARKER_KEY in current:
+        incoming = {**incoming, GOVERNANCE_MARKER_KEY: current[GOVERNANCE_MARKER_KEY]}
+    if isinstance(incoming.get("nodes"), list):
+        incoming = {**incoming, "nodes": _with_stored_node_governance(current.get("nodes"), incoming["nodes"])}
+    return incoming
+
+
 def grant_identity(definition: Dict[str, Any], granted_by: str) -> Dict[str, Any]:
     """``definition`` stamped with an administrator's grant of its protected
     identity. Call only after the caller is known to be an administrator: the

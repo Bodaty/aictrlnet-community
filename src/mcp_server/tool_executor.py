@@ -5425,7 +5425,10 @@ async def _handle_form_pod(
         collaboration_contract=arguments.get("collaboration_contract"),
         user_id=user_id,
     )
-    return {"pod": _pa_dump(result)}
+    pod = _pa_dump(result)
+    # Business: the activation gate's answer (active, or pending_approval for a high-risk pod).
+    formation = pod.pop("formation", None) if isinstance(pod, dict) else None
+    return {"pod": pod, "formation": formation} if formation is not None else {"pod": pod}
 
 
 async def _handle_list_pods(
@@ -5469,7 +5472,10 @@ async def _handle_dispatch_swarm(
         aggregation_strategy=arguments.get("aggregation_strategy", "best_of_n"),
         user_id=user_id,
     )
-    return {"swarm_result": _pa_dump(result)}
+    result = _pa_dump(result)
+    if isinstance(result, dict) and result.get("status") == "pending_approval":
+        return result  # the pod waits for a person's approval; the swarm has not run
+    return {"swarm_result": result}
 
 
 # ---------------------------------------------------------------------------

@@ -1164,8 +1164,11 @@ Return ONLY a single number (the index). Example: 5
         # Generated workflows never carry a protected identity (phi, or a
         # protected template id): that is an administrator's grant, given only
         # by instantiating the template. Strip it rather than create one.
-        from services.workflow_identity import check_workflow_name, without_protected_identity
-        definition = without_protected_identity(definition)
+        # Nor the Q/G/S/M stamp or the curated PHI marker, which only the server's governance writes
+        # (generated text could claim them; the save then governs the definition).
+        from services.workflow_identity import (
+            check_workflow_name, without_governance_claims, without_protected_identity)
+        definition = without_governance_claims(without_protected_identity(definition))
         # Nor a reserved name: those name the workflows an identity is granted to.
         check_workflow_name(name, is_admin=False)
 
