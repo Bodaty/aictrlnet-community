@@ -6258,11 +6258,18 @@ async def _handle_list_oauth2_clients(
     try:
         from sqlalchemy import select
         from aictrlnet_business.models.oauth2 import OAuth2Client  # type: ignore
-        from core.tenant_context import get_current_tenant_id
-        tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
-        rows = (await db.execute(
-            select(OAuth2Client).where(OAuth2Client.tenant_id == tenant_id)
-        )).scalars().all()
+        from core.database import session_tenant
+        from models.user import User
+
+        # As the REST list: the caller's own clients, or the tenant's for a platform superuser.
+        # A client_credentials token acts as its creator, so another member's client is not
+        # theirs to see.
+        query = select(OAuth2Client).where(OAuth2Client.tenant_id == session_tenant(db))
+        is_superuser = (await db.execute(
+            select(User.is_superuser).where(User.id == user_id))).scalar_one_or_none()
+        if not is_superuser:
+            query = query.where(OAuth2Client.created_by == str(user_id))
+        rows = (await db.execute(query)).scalars().all()
         return {
             "clients": [
                 {"id": c.id, "client_name": c.client_name, "client_type": c.client_type,

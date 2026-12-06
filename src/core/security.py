@@ -388,7 +388,6 @@ async def _try_oauth2_token_auth(
         if "/workspace/editions/business/src" not in sys.path:
             sys.path.insert(0, "/workspace/editions/business/src")
 
-        from aictrlnet_business.models.oauth2 import OAuth2Client  # type: ignore
         from aictrlnet_business.services.oauth2_service_async import (  # type: ignore
             OAuth2ServiceAsync,
         )
@@ -409,13 +408,9 @@ async def _try_oauth2_token_auth(
         access_token = await svc.verify_access_token(token)
         if access_token and not access_token.revoked:
             # Resolve tenant from the OAuth2 client (authoritative)
-            client_row = (
-                await db.execute(
-                    select(OAuth2Client).where(
-                        OAuth2Client.client_id == access_token.client_id
-                    )
-                )
-            ).scalar_one_or_none()
+            # Read on an admin session: the client may sit in another tenant (a DCR client in
+            # its sandbox, or a client wrongly registered elsewhere, refused below).
+            client_row = await OAuth2ServiceAsync.find_client(access_token.client_id, active_only=False)
 
             result = await db.execute(
                 select(User).where(User.id == access_token.user_id)
