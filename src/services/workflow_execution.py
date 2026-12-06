@@ -111,6 +111,66 @@ async def definition_for(db: AsyncSession, execution: WorkflowExecution) -> Dict
     return json.loads(definition) if isinstance(definition, str) else definition
 
 
+# A run can carry over the steps an ended run of the same workflow version finished, and go on
+# from the first step that did not finish (G135): a retry of failed work then repeats no step
+# that already sent, approved or called a model.
+CARRY_OVER_SOURCE_STATUSES = (WorkflowExecutionStatus.FAILED, WorkflowExecutionStatus.CANCELLED)
+
+
+class CarryOverRefused(ValueError):
+    """A run can't carry over another run's finished steps. ``code``: ``unknown_source`` (no such
+    run here), ``other_workflow``, ``not_ended`` (not failed or cancelled), ``unpinned`` (a run
+    with no recorded definition version) or ``definition_changed``."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def carry_over_plan(definition: Any, statuses: Dict[str, Any]) -> Dict[str, List[str]]:
+    """The definition's step ids, in order, split into those an ended run finished (``carried``)
+    and those that run again (``rerun``). ``statuses`` is the ended run's status per step id."""
+    nodes = definition.get("nodes") if isinstance(definition, dict) else None
+    ids = [n["id"] for n in nodes if isinstance(n, dict) and n.get("id")] if isinstance(nodes, list) else []
+    done = NodeExecutionStatus.COMPLETED.value
+    carried = [i for i in ids if getattr(statuses.get(i), "value", statuses.get(i)) == done]
+    return {"carried": carried, "rerun": [i for i in ids if i not in carried]}
+
+
+async def step_statuses(db: AsyncSession, execution_id: Any) -> Dict[str, str]:
+    """Each step's status in a run, by step id."""
+    rows = (await db.execute(
+        select(NodeExecution.node_id, NodeExecution.status)
+        .where(NodeExecution.execution_id == uuid.UUID(str(execution_id)))
+    )).all()
+    return {node_id: getattr(status, "value", status) for node_id, status in rows}
+
+
+async def carry_over_source(
+    db: AsyncSession, source_id: Any, *, workflow_id: Any, definition_version_id: Optional[str]
+) -> WorkflowExecution:
+    """The ended run a run of ``workflow_id`` at ``definition_version_id`` may carry over, read in
+    ``db``'s tenant; raises ``CarryOverRefused`` when it may not."""
+    try:
+        source_uuid = uuid.UUID(str(source_id))
+    except ValueError:
+        raise CarryOverRefused("unknown_source", f"no run {source_id} here")
+    source = (await db.execute(
+        select(WorkflowExecution).where(WorkflowExecution.id == source_uuid)
+    )).scalar_one_or_none()
+    if source is None:
+        raise CarryOverRefused("unknown_source", f"no run {source_id} here")
+    if str(source.workflow_id) != str(workflow_id):
+        raise CarryOverRefused("other_workflow", "the run to carry over is of another workflow")
+    if source.status not in CARRY_OVER_SOURCE_STATUSES:
+        raise CarryOverRefused("not_ended", f"the run to carry over is {getattr(source.status, 'value', source.status)}")
+    if not source.definition_version_id or not definition_version_id:
+        raise CarryOverRefused("unpinned", "a run without a recorded definition version can't be carried over")
+    if str(source.definition_version_id) != str(definition_version_id):
+        raise CarryOverRefused("definition_changed", "the workflow changed since the run to carry over")
+    return source
+
+
 def node_config_from_definition(node_def: Dict[str, Any]):
     """The NodeConfig the engine runs for one node of a workflow definition."""
     from nodes.models import NodeConfig, NodeType
@@ -285,9 +345,16 @@ class WorkflowExecutionService:
     async def start_execution(
         self,
         execution_id: uuid.UUID,
-        agent_id: Optional[uuid.UUID] = None
+        agent_id: Optional[uuid.UUID] = None,
+        carry_over_from: Optional[uuid.UUID] = None,
     ) -> WorkflowExecutionResponse:
-        """Start a workflow execution."""
+        """Start a workflow execution.
+
+        With ``carry_over_from``, the steps that ended run finished are carried into this run as
+        finished, with their inputs and outputs, and are not run again (G135). The ended run
+        must be of this workflow at this run's definition version and have failed or been
+        cancelled; otherwise this run is recorded failed and ``CarryOverRefused`` is raised.
+        """
         # Get execution with workflow
         result = await self.db.execute(
             select(WorkflowExecution)
@@ -321,6 +388,36 @@ class WorkflowExecutionService:
                 f"Execution {execution_id} not started: steps at positions {malformed} have no id or type"
             )
 
+        carried: Dict[str, NodeExecution] = {}
+        if carry_over_from:
+            try:
+                await carry_over_source(
+                    self.db, carry_over_from, workflow_id=execution.workflow_id,
+                    definition_version_id=execution.definition_version_id,
+                )
+            except CarryOverRefused as refused:
+                execution.status = WorkflowExecutionStatus.FAILED
+                execution.completed_at = datetime.utcnow()
+                execution.error_details = {
+                    "error": "The run could not carry over the steps of the run it replaces",
+                    "code": refused.code,
+                    "carry_over_from": str(carry_over_from),
+                }
+                await self.db.commit()
+                raise
+            source_rows = (await self.db.execute(
+                select(NodeExecution).where(
+                    NodeExecution.execution_id == uuid.UUID(str(carry_over_from)),
+                    NodeExecution.status == NodeExecutionStatus.COMPLETED,
+                )
+            )).scalars().all()
+            plan = carry_over_plan(workflow_def, {row.node_id: row.status for row in source_rows})
+            carried = {row.node_id: row for row in source_rows if row.node_id in plan["carried"]}
+            execution.context = {**(execution.context or {}), "carried_from": str(carry_over_from)}
+            execution.execution_metadata = {
+                **(execution.execution_metadata or {}), "carried_over_steps": plan["carried"],
+            }
+
         execution.status = WorkflowExecutionStatus.RUNNING
         execution.started_at = datetime.utcnow()
 
@@ -340,13 +437,30 @@ class WorkflowExecutionService:
                 or node.get("data")
                 or {}
             )
-            node_execution = NodeExecution(
-                execution_id=execution_id,
-                node_id=node["id"],
-                node_type=node["type"],
-                status=NodeExecutionStatus.PENDING,
-                execution_context=seed_context,
-            )
+            prior = carried.get(node["id"])
+            if prior is not None:
+                # Finished by the run this one carries over: recorded finished, not run again.
+                node_execution = NodeExecution(
+                    execution_id=execution_id,
+                    node_id=node["id"],
+                    node_type=node["type"],
+                    status=NodeExecutionStatus.COMPLETED,
+                    inputs=prior.inputs,
+                    outputs=prior.outputs,
+                    started_at=prior.started_at,
+                    completed_at=prior.completed_at,
+                    duration_ms=prior.duration_ms,
+                    execution_context={**(seed_context if isinstance(seed_context, dict) else {}),
+                                       "carried_from": str(carry_over_from)},
+                )
+            else:
+                node_execution = NodeExecution(
+                    execution_id=execution_id,
+                    node_id=node["id"],
+                    node_type=node["type"],
+                    status=NodeExecutionStatus.PENDING,
+                    execution_context=seed_context,
+                )
             self.db.add(node_execution)
 
         # The run and its node rows commit together.
@@ -549,8 +663,11 @@ class WorkflowExecutionService:
                 # is `{**input_data, **output_data}` — non-start nodes don't
                 # echo their inputs in their outputs, so propagating outputs
                 # alone would drop the workflow input fields across a skip.
+                # A run that carried over an ended run's finished steps (G135)
+                # rehydrates them the same way, from its own COMPLETED rows.
                 from nodes.models import NodeStatus
-                if execution.status == WorkflowExecutionStatus.RESUMING:
+                if (execution.status == WorkflowExecutionStatus.RESUMING
+                        or (execution.context or {}).get("carried_from")):
                     # No populate_existing needed here (unlike the failed_rows
                     # summary below): these COMPLETED rows were committed by the
                     # PRIOR run before the pause, loaded fresh by the selectinload
