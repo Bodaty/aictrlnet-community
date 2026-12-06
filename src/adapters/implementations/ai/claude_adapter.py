@@ -15,6 +15,7 @@ from adapters.models import (
     AdapterConfig, AdapterCategory
 )
 from adapters.tool_calling import ToolCallingMixin, ToolCallingRequest, ToolCallingResponse
+from core.platform_shared_rows import PLATFORM_KEY
 from events.event_bus import event_bus
 from llm import model_prices
 from llm.tier_resolver import PROVIDER_DEFAULT_MODELS
@@ -144,6 +145,8 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
     """Adapter for Anthropic Claude API integration."""
 
     PHI_PROVIDERS = frozenset(['anthropic'])
+    # It limits the platform's key (_platform_model), so a platform ('system') row may run it on hosted.
+    PLATFORM_KEY_CLAMPED = True
 
     def _phi_provider(self):
         return "anthropic"
@@ -164,10 +167,11 @@ class ClaudeAdapter(BaseAdapter, ToolCallingMixin):
             or config.credentials.get("api_key")
             or os.environ.get("ANTHROPIC_API_KEY")
         )
-        # On the platform's environment key, hosted runs only the system default model
-        # (llm.tier_resolver.platform_allowed_model); a configured key, an organisation's or a
-        # user's, runs any model.
-        self._platform_credentials = not (config.api_key or config.credentials.get("api_key"))
+        # On the platform's key (its environment key, or a 'system' row marked PLATFORM_KEY), hosted
+        # runs only the system default model (llm.tier_resolver.platform_allowed_model); an
+        # organisation's or a user's key runs any model.
+        self._platform_credentials = bool(config.credentials.get(PLATFORM_KEY)) or not (
+            config.api_key or config.credentials.get("api_key"))
         
         # Check if we're in discovery-only mode
         self.discovery_only = config.custom_config.get("discovery_only", False)

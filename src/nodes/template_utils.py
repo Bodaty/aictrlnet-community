@@ -108,6 +108,39 @@ def _shared_tenant_is_many_customers() -> bool:
     return get_deployment_type() == "cloud"
 
 
+def pays_a_model_provider(adapter_type: str) -> bool:
+    """True for an adapter whose calls a model provider bills: every adapter in an
+    ``implementations.ai`` package, or routed to by a provider, except a local model server."""
+    from core.phi_egress import LOCAL_PROVIDERS
+    from llm.tier_resolver import PROVIDER_TO_ADAPTER
+
+    if adapter_type in LOCAL_PROVIDERS:
+        return False
+    if any(adapter_type in ids for ids in PROVIDER_TO_ADAPTER.values()):
+        return True
+    from adapters.registry import adapter_registry
+    adapter_class = adapter_registry.get_adapter_class(adapter_type)
+    return adapter_class is not None and ".implementations.ai." in f"{adapter_class.__module__}."
+
+
+def _platform_row_on_hosted(adapter_type: str, creds: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A 'system' row of a paid model adapter on hosted is the platform's key. The adapter runs it
+    only if it limits the platform's key (``PLATFORM_KEY_CLAMPED``), and is told whose key it is;
+    any other falls back to its environment key, as it did before the row existed."""
+    from adapters.registry import adapter_registry
+    from core.platform_shared_rows import PLATFORM_KEY
+
+    if not _shared_tenant_is_many_customers() or not pays_a_model_provider(adapter_type):
+        return creds
+    if getattr(adapter_registry.get_adapter_class(adapter_type), "PLATFORM_KEY_CLAMPED", False):
+        return {**creds, PLATFORM_KEY: True}
+    logger.warning(
+        f"The platform's saved key for adapter '{adapter_type}' is not used on hosted: the adapter "
+        f"doesn't limit the platform's key, so it falls back to its environment key"
+    )
+    return None
+
+
 async def get_adapter_credentials_for_tenant(
     adapter_type: str, tenant_id: Optional[str], user_id: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -118,7 +151,9 @@ async def get_adapter_credentials_for_tenant(
          their billing. On a self-hosted install the default tenant is the one
          organisation, so a default-tenant row is its own.
       2. The platform's shared row (``tenant_id = 'system'``, saved by a platform
-         superuser, ac1tn2rl3s4 — the Bodaty free-tier key).
+         superuser, ac1tn2rl3s4 — the Bodaty free-tier key). On hosted, a paid model
+         adapter's row is marked as the platform's key, or skipped if the adapter
+         doesn't limit that key (``_platform_row_on_hosted``).
       3. ``None`` — the adapter falls back to its env key (e.g. PERPLEXITY_API_KEY).
 
     It never returns another tenant's row: each step matches one tenant id, and
@@ -189,7 +224,7 @@ async def get_adapter_credentials_for_tenant(
                 logger.info(
                     f"Loaded shared (free-tier) credentials for adapter '{adapter_type}'"
                 )
-                return creds
+                return _platform_row_on_hosted(adapter_type, creds)
 
     except Exception as exc:
         logger.debug(

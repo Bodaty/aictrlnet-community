@@ -145,6 +145,20 @@ async def record_spend(tenant_id: str, usd: float) -> Decimal:
         return amount
 
 
+async def record_platform_spend(tenant_id: Optional[str], usd: float) -> None:
+    """Record what the platform paid for a tenant's AI, if the tenant has a daily budget. A budget
+    that can't be read is treated as set: the spend is recorded, and a failed record blocks only a
+    tenant known to have a budget (record_spend)."""
+    if not tenant_id or usd <= 0:
+        return
+    try:
+        budgeted = await daily_budget_usd(tenant_id) is not None
+    except CounterUnavailable:
+        budgeted = True
+    if budgeted:
+        await record_spend(tenant_id, usd)
+
+
 def _tokens(usage: Dict[str, Any]) -> Tuple[int, int]:
     def first(*keys):
         for k in keys:

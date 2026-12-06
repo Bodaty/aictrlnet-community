@@ -12,6 +12,10 @@ Migrations call these after the table's tenant policies exist. The care gap meas
 
 SYSTEM_TENANT = "system"
 
+# Set in adapter credentials resolved from a 'system' row on hosted (nodes.template_utils): the key is
+# the platform's, so the adapter limits it as it limits the platform's environment key.
+PLATFORM_KEY = "_platform_key"
+
 
 def is_platform_tenant(tenant_id) -> bool:
     """The ``system`` tenant holds the platform's shared rows: no users, no plan, no schedules.

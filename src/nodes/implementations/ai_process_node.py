@@ -829,14 +829,7 @@ class AIProcessNode(BaseNode):
             self._ai_paid_by = "platform"
         else:
             self._ai_paid_by = getattr(self, "_paid_by_default", "platform")
-        if not tenant_id or spend <= 0:
-            return spend + org_spend
-        try:
-            budgeted = await ai_budget.daily_budget_usd(tenant_id) is not None
-        except ai_budget.CounterUnavailable:
-            budgeted = True  # unknown: record it; a failed record blocks only a tenant known to have a budget
-        if budgeted:
-            await ai_budget.record_spend(tenant_id, spend)
+        await ai_budget.record_platform_spend(tenant_id, spend)
         return spend + org_spend
 
     async def _audit_llm_call(

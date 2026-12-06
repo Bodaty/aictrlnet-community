@@ -349,7 +349,9 @@ class BaseNode(ABC):
         none is stored. Per-org tenant-scoped credential resolution lands in B2.
         """
         from adapters.models import AdapterConfig, AdapterCategory
-        from nodes.template_utils import resolve_adapter_credentials
+        from core import ai_budget
+        from core.platform_shared_rows import PLATFORM_KEY
+        from nodes.template_utils import pays_a_model_provider, resolve_adapter_credentials
 
         adapter_class = adapter_registry.get_adapter_class(adapter_id)
         if not adapter_class:
@@ -370,6 +372,14 @@ class BaseNode(ABC):
             credentials = await resolve_adapter_credentials(
                 adapter_id, adapter_class, tenant_id=tenant_id, user_id=user_id, owner_id=owner_id
             ) or {}
+
+        # A paid model call on the platform's key (none saved, so the adapter's environment key, or a
+        # 'system' row marked PLATFORM_KEY) counts against the tenant's daily AI budget, as the AI
+        # step's does; a tenant's own key pays for itself.
+        platform_paid = bool(tenant_id) and pays_a_model_provider(adapter_id) and (
+            not credentials or bool(credentials.get(PLATFORM_KEY)))
+        if platform_paid:
+            await ai_budget.check_budget(tenant_id)
 
         adapter_config = AdapterConfig(
             name=adapter_id,
@@ -397,6 +407,9 @@ class BaseNode(ABC):
                 context=run_context,
             )
             response = await adapter.handle_request(request)
+            if platform_paid:
+                await ai_budget.record_platform_spend(
+                    tenant_id, ai_budget.call_cost_usd(adapter_id, request, response))
         finally:
             try:
                 await adapter.shutdown()
