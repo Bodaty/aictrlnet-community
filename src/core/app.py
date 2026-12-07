@@ -230,7 +230,7 @@ class AICtrlNetApp:
             # Shutdown
             # First, inside Cloud Run's 10 s between SIGTERM and SIGKILL: runs this worker leaves
             # unfinished end FAILED ("stopped") instead of RUNNING, and their failed events reach
-            # their subscribers while the database is still open. At most 5 s + 2 s.
+            # their subscribers while the database is still open. At most 5 s + 2 s, and 1 s to close the bus last.
             from core.background_tasks import stop_at_shutdown
             from events.event_bus import event_bus as _shutdown_bus
             await stop_at_shutdown(timeout=5)
@@ -249,6 +249,10 @@ class AICtrlNetApp:
                 logger.info("MCP singletons cleaned up")
             except Exception as e:
                 logger.warning(f"MCP cleanup: {e}")
+
+            # Last before the database closes: events the steps above published reach their
+            # subscribers, and one published from here on is reported as dropped, not lost unseen.
+            await _shutdown_bus.close(timeout=1)
 
             await close_db()
             logger.info("Database connections closed")

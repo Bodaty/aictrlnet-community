@@ -23,6 +23,9 @@ class EventBus:
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._dropped_event_count = 0
+        # Set by close(): a publish after shutdown closed the bus is reported as dropped.
+        self._closed = False
+        self._dispatching = False
     
     async def start(self):
         """Start the event bus processor.
@@ -47,28 +50,54 @@ class EventBus:
             # it. Pending events from the dead loop are dropped.
             self._event_queue = asyncio.Queue(maxsize=self._event_queue.maxsize)
 
+        self._closed = False
         self._running = True
         self._task = asyncio.create_task(self._process_events())
         logger.info("Event bus started")
     
     async def stop(self):
-        """Stop the event bus processor."""
-        if not self._running:
-            return
-        
+        """Stop the event bus processor.
+
+        Events it had not delivered (one cut off mid-dispatch, those still queued) are reported as
+        dropped; drain first to deliver them. A processor whose loop has already closed can't be
+        awaited from this one: it is let go, and its queue with it.
+        """
+        task, self._task = self._task, None
         self._running = False
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-        
-        logger.info("Event bus stopped")
-    
+        undelivered = self._event_queue.qsize()
+        # Named in the warning, so a drop says which events it was (a few at most).
+        names = [event["name"] for event in list(getattr(self._event_queue, "_queue", ()))[:5]]
+        if task is not None and not task.done():
+            if task.get_loop() is asyncio.get_running_loop():
+                undelivered += int(self._dispatching)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._dispatching = False
+        # The queue may be bound to the processor's loop; the next start, on any loop, gets a new one.
+        self._event_queue = asyncio.Queue(maxsize=self._event_queue.maxsize)
+        if undelivered:
+            self._dropped_event_count += undelivered
+            logger.warning("Event bus stopped: %d event(s) not delivered (%s). Total dropped: %d",
+                           undelivered, ", ".join(names) or "one being dispatched",
+                           self._dropped_event_count)
+        if task is not None:
+            logger.info("Event bus stopped")
+
+    async def close(self, timeout: float) -> bool:
+        """At shutdown: deliver what was published (up to ``timeout`` seconds), stop the processor,
+        and report as dropped anything published after. Returns whether everything was delivered."""
+        delivered = await self.drain(timeout)
+        await self.stop()
+        self._closed = True
+        return delivered
+
     async def _process_events(self):
-        """Process events from the queue."""
-        while self._running:
+        """Process events from the queue, while this task is the bus's processor (a processor that
+        stop let go of on another loop ends at its next turn)."""
+        while self._running and self._task is asyncio.current_task():
             try:
                 # Get event from queue with timeout
                 event = await asyncio.wait_for(
@@ -153,6 +182,11 @@ class EventBus:
             data: Event data
             **kwargs: Additional metadata (source_id, source_type, etc.)
         """
+        if self._closed:
+            self._dropped_event_count += 1
+            logger.warning("Event bus closed at shutdown; dropped %s. Total dropped: %d",
+                           event_name, self._dropped_event_count)
+            return
         event = {
             "name": event_name,
             "data": data,
