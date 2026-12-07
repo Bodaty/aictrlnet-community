@@ -3,26 +3,8 @@
 import os
 import sys
 
-# Hard-set, not setdefault: containers preset ENVIRONMENT=development, which
-# silently disabled the enforcement middleware's in-process-test guard
-# (middleware/enforcement.py:104) — its real-session UsageTracker singleton
-# then poisoned later usage-endpoint tests across per-test event loops.
-os.environ["ENVIRONMENT"] = "test"
-os.environ.setdefault("EDITION", "community")
-os.environ.setdefault("AICTRLNET_EDITION", "community")
-
-# Redirect every filesystem-writing path at a throwaway dir BEFORE the app is
-# imported. The schema-derived body probe actually executes create handlers, and
-# a mocked DB does not stop them writing real files — control-plane components,
-# staged files, state entries and personal workflow templates all landed in the
-# container (and the repo) and then broke unrelated tests on the next run.
-import tempfile as _tempfile
-
-_smoke_data = _tempfile.mkdtemp(prefix="smoke-data-")
-os.environ["DATA_PATH"] = _smoke_data
-os.environ["STAGED_FILES_DIR"] = os.path.join(_smoke_data, "staged_files")
-os.environ["AICTRLNET_TEMPLATE_DIR"] = os.path.join(_smoke_data, "workflow-templates")
-os.environ["UPLOAD_DIR"] = os.path.join(_smoke_data, "uploads")
+# The smoke environment (ENVIRONMENT, data paths, scripted model answers) is applied from
+# pytest_configure below, never at import: see tests/smoke_common/smoke_environment.py.
 
 # smoke_common resolution, most-specific first:
 # 1. Edition-local tests dir (Community ships its own tests/smoke_common/)
@@ -40,7 +22,7 @@ if "/workspace/tests" not in sys.path and os.path.isdir("/workspace/tests"):
     sys.path.insert(0, "/workspace/tests")
 
 # Block third-party network calls BEFORE the app is imported, for the same
-# reason the filesystem redirects above exist: the schema-derived body probe
+# reason the smoke environment redirects filesystem paths: the schema-derived body probe
 # executes handlers for real. On 2026-08-07 that sent 28 live SendGrid emails to
 # the sales inbox from a container holding a production key. Credentials must be
 # cleared pre-import because modules latch them at module scope (contact.py
@@ -81,10 +63,18 @@ from smoke_common.rate_limits import clear_smoke_rate_limits  # noqa: E402
 
 clear_smoke_rate_limits()
 
-# Model calls answer from a canned script (llm/scripted.py) — set before the app
-# is imported: a live model made smoke results vary run to run
-# (llm/structured/generate answered 2xx or 502).
-import smoke_common as _smoke_common  # noqa: E402
+from smoke_common.smoke_environment import SmokeEnvironment  # noqa: E402
 
-os.environ["LLM_SCRIPTED_MODE"] = "1"
-os.environ["LLM_SCRIPT_FILE"] = os.path.join(os.path.dirname(_smoke_common.__file__), "llm-script.smoke.json")
+_smoke_environment = SmokeEnvironment("community", __file__)
+
+
+def pytest_configure(config):
+    _smoke_environment.apply()
+
+
+def pytest_collection_modifyitems(config, items):
+    _smoke_environment.refuse_other_suites(items)
+
+
+def pytest_unconfigure(config):
+    _smoke_environment.restore()

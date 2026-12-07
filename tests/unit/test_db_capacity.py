@@ -77,7 +77,11 @@ async def test_a_second_task_waits_for_the_slot_then_fails_fast_with_a_clear_err
                 await release.wait()
 
         task = asyncio.create_task(holder())
-        await holding.wait()
+        try:
+            await asyncio.wait_for(holding.wait(), timeout=10)
+        except asyncio.TimeoutError:
+            task.cancel()
+            pytest.fail("the holder never took its permit within 10 s", pytrace=False)
         started = asyncio.get_running_loop().time()
         with pytest.raises(sa_exc.TimeoutError, match="UNPOOLED_DB_CONNECTIONS=1"):
             async with unpooled_connection_permit():
