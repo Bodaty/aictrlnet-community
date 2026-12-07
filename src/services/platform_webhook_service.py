@@ -309,7 +309,6 @@ class PlatformWebhookService:
             PlatformType.POWER_AUTOMATE: PowerAutomateWebhookHandler(),
             PlatformType.IFTTT: IFTTTWebhookHandler()
         }
-        self.delivery_queue = asyncio.Queue()
         self.retry_delays = [30, 60, 300, 900, 3600]  # Exponential backoff
     
     async def register_webhook(
@@ -517,11 +516,9 @@ class PlatformWebhookService:
                 next_retry_at=datetime.utcnow()
             )
             
+            # Sent by the scheduled outbound pass (services.outbound_webhooks), which also retries it.
             self.db.add(delivery)
             await self.db.commit()
-            
-            # Add to delivery queue
-            await self.delivery_queue.put(delivery.id)
     
     async def deliver_webhook(self, delivery_id: int):
         """Deliver a webhook to its endpoint"""
@@ -571,6 +568,8 @@ class PlatformWebhookService:
                     if 200 <= response.status < 300:
                         delivery.status = WebhookDeliveryStatus.DELIVERED.value
                         delivery.delivered_at = datetime.utcnow()
+                        delivery.attempts += 1
+                        delivery.next_retry_at = None
                         webhook.last_triggered_at = datetime.utcnow()
                         webhook.total_deliveries += 1
                         webhook.successful_deliveries += 1
@@ -599,33 +598,20 @@ class PlatformWebhookService:
         if delivery.attempts >= len(self.retry_delays):
             # Max retries reached
             delivery.status = WebhookDeliveryStatus.FAILED.value
+            delivery.next_retry_at = None
             webhook.consecutive_failures += 1
-            
+
             # Disable webhook after too many consecutive failures
             if webhook.consecutive_failures >= 10:
                 webhook.is_active = False
                 logger.warning(f"Disabled webhook {webhook.id} after 10 consecutive failures")
         else:
-            # Schedule retry
-            delay_seconds = self.retry_delays[delivery.attempts - 1]
+            # The scheduled outbound pass sends it again at its retry time: on the row, so a
+            # restart doesn't lose it.
             delivery.status = WebhookDeliveryStatus.RETRYING.value
-            delivery.next_retry_at = datetime.utcnow() + timedelta(seconds=delay_seconds)
-            
-            # Re-queue for retry
-            await asyncio.sleep(delay_seconds)
-            await self.delivery_queue.put(delivery.id)
-    
-    async def process_delivery_queue(self):
-        """Process webhook delivery queue"""
-        while True:
-            try:
-                delivery_id = await self.delivery_queue.get()
-                await self.deliver_webhook(delivery_id)
-            except Exception as e:
-                log_failure(logger, "Error processing webhook delivery", e)
-            
-            await asyncio.sleep(1)  # Rate limiting
-    
+            delivery.next_retry_at = datetime.utcnow() + timedelta(
+                seconds=self.retry_delays[delivery.attempts - 1])
+
     async def cleanup_old_deliveries(self, days: int = 30):
         """Clean up old webhook deliveries"""
         cutoff_date = datetime.utcnow() - timedelta(days=days)

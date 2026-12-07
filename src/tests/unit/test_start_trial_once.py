@@ -24,7 +24,15 @@ def _sub(**kw):
     return SimpleNamespace(**base)
 
 
+def _dated(sub):
+    """``trial_end`` given as an offset from now (parametrize runs at import) as the date it means."""
+    if isinstance(sub.trial_end, timedelta):
+        return SimpleNamespace(**{**vars(sub), "trial_end": datetime.utcnow() + sub.trial_end})
+    return sub
+
+
 def _db(history):
+    history = [_dated(sub) for sub in history]
     res = MagicMock()
     res.scalars.return_value.all.return_value = history
     res.scalars.return_value.first.return_value = history[0] if history else None
@@ -40,11 +48,11 @@ def _stripe_cls():
 
 
 @pytest.mark.parametrize("history", [
-    [_sub(trial_end=datetime.utcnow() - timedelta(days=1))],
+    [_sub(trial_end=-timedelta(days=1))],
     [_sub(status=SubscriptionStatus.CANCELED, stripe_subscription_id="sub_old")],
     [_sub(status=SubscriptionStatus.EXPIRED)],
     [_sub(status=SubscriptionStatus.TRIALING, stripe_subscription_id="sub_trial",
-          trial_end=datetime.utcnow() + timedelta(days=3))],
+          trial_end=timedelta(days=3))],
 ])
 @pytest.mark.asyncio
 async def test_start_trial_refuses_a_second_trial(history):
@@ -63,7 +71,7 @@ async def test_start_trial_refuses_a_second_trial(history):
 
 @pytest.mark.parametrize("history", [
     [],
-    [_sub(trial_end=datetime.utcnow() + timedelta(days=9, hours=1))],
+    [_sub(trial_end=timedelta(days=9, hours=1))],
 ])
 @pytest.mark.asyncio
 async def test_start_trial_allowed_once(history):

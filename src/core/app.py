@@ -193,6 +193,23 @@ class AICtrlNetApp:
                 start_loop_monitor()
             except Exception as e:
                 logger.warning(f"Loop monitor not started: {e}")
+            # Community's event bus: nothing reached a subscriber (the live-run socket, usage
+            # counts, the MCP server node, users' webhooks) until it was started here.
+            try:
+                from events.event_bus import event_bus
+                from services import outbound_webhooks
+                await event_bus.start()
+                outbound_webhooks.register()
+            except Exception as e:
+                logger.warning(f"Event bus not started: {type(e).__name__}")
+            # Outbound webhooks (and every 15 min the stranded-run sweep): Community has no scheduler,
+            # so one poller.
+            try:
+                from core.background_workers import start_worker
+                from services import outbound_webhooks
+                await start_worker("outbound_webhooks", outbound_webhooks.start_poller)
+            except Exception as e:
+                logger.warning(f"Outbound webhook poller not started: {type(e).__name__}")
             # Runs a killed worker left RUNNING end FAILED, saying they were stopped. A sweep over
             # every tenant, so it runs only where the pollers do (off on a gate stack).
             try:

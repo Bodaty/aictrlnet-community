@@ -280,7 +280,7 @@ class WebhookService:
             validate_outbound_url(webhook.url)
             response = await self.http_client.post(
                 webhook.url,
-                json=payload,
+                content=json.dumps(payload, sort_keys=True).encode("utf-8"),
                 headers=headers,
                 timeout=webhook.timeout_seconds
             )
@@ -332,156 +332,70 @@ class WebhookService:
             total=len(deliveries)
         )
     
-    async def deliver_event(
-        self,
-        event_type: str,
-        event_data: Dict[str, Any],
-        event_id: Optional[str] = None
-    ):
-        """Deliver an event to all matching webhooks."""
-        # Find all active webhooks that match this event
-        webhooks = await self._find_matching_webhooks(event_type)
-        
-        # Deliver to each webhook asynchronously
-        tasks = []
-        for webhook in webhooks:
-            task = asyncio.create_task(
-                self._deliver_to_webhook(webhook, event_type, event_data, event_id)
-            )
-            tasks.append(task)
-        
-        # Wait for all deliveries to complete
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-    
-    async def _find_matching_webhooks(self, event_type: str) -> List[Webhook]:
-        """Find all webhooks that match the given event type."""
-        # Get all active webhooks
-        result = await self.db.execute(
-            select(Webhook).where(Webhook.is_active == True)
-        )
-        all_webhooks = result.scalars().all()
-        
-        matching_webhooks = []
-        for webhook in all_webhooks:
-            # Check if webhook matches this event
-            if self._event_matches_patterns(event_type, webhook.events):
-                matching_webhooks.append(webhook)
-        
-        return matching_webhooks
-    
-    def _event_matches_patterns(self, event_type: str, patterns: List[str]) -> bool:
-        """Check if an event type matches any of the webhook patterns."""
-        for pattern in patterns:
-            if pattern == "*":
+    @staticmethod
+    def event_matches(event_type: str, patterns: List[str]) -> bool:
+        """Whether a webhook subscribed to ``patterns`` hears ``event_type``."""
+        for pattern in patterns or []:
+            if pattern == "*" or pattern == event_type:
                 return True
-            elif pattern.endswith("*"):
-                prefix = pattern[:-1]
-                if event_type.startswith(prefix):
-                    return True
-            elif pattern == event_type:
+            if pattern.endswith("*") and event_type.startswith(pattern[:-1]):
                 return True
         return False
-    
-    async def _deliver_to_webhook(
-        self,
-        webhook: Webhook,
-        event_type: str,
-        event_data: Dict[str, Any],
-        event_id: Optional[str] = None,
-        attempt_number: int = 1
-    ):
-        """Deliver an event to a specific webhook with retry logic."""
-        # Prepare payload
-        payload = {
-            "event": event_type,
-            "data": event_data,
-            "timestamp": datetime.utcnow().isoformat(),
-            "webhook_id": webhook.id,
-            "event_id": event_id
-        }
-        
-        # Create delivery log
-        delivery = WebhookDelivery(
-            webhook_id=webhook.id,
-            event_type=event_type,
-            event_id=event_id,
-            attempt_number=attempt_number,
-            payload=payload
-        )
-        
+
+    async def send_due(self, webhook: Webhook, delivery: WebhookDelivery) -> bool:
+        """One attempt at a queued delivery (`services.outbound_webhooks` queues and claims it).
+
+        Success marks it delivered. A failure records why and, while attempts remain, when to try
+        again (``retry_delay_seconds`` times the attempt); then it stops. The URL passes the SSRF
+        check here, at send time, and the client connects only to the address that check approved.
+        Returns whether it was delivered."""
+        payload = delivery.payload
+        body = json.dumps(payload, sort_keys=True).encode("utf-8")  # the bytes the signature covers
         start_time = datetime.utcnow()
-        
+        delivery.error_message = None
         try:
             headers = self._prepare_headers(webhook, payload)
-
-            # SSRF guard at send time (re-resolves DNS to defeat rebinding).
             validate_outbound_url(webhook.url)
             response = await self.http_client.post(
-                webhook.url,
-                json=payload,
-                headers=headers,
-                timeout=webhook.timeout_seconds
-            )
-            
-            response_time_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
-            
-            # Update delivery log
+                webhook.url, content=body, headers=headers, timeout=webhook.timeout_seconds)
             delivery.status_code = response.status_code
-            delivery.response_time_ms = response_time_ms
+            delivery.response_time_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
+            delivery.response_body = response.text[:2000]
             delivery.is_success = response.status_code < 300
-            delivery.delivered_at = datetime.utcnow()
-            
             if not delivery.is_success:
-                delivery.error_message = f"HTTP {response.status_code}: {response.text[:200]}"
-            
-            # Update webhook statistics
-            webhook.last_triggered_at = datetime.utcnow()
-            webhook.total_deliveries += 1
-            
-            if delivery.is_success:
-                webhook.last_success_at = datetime.utcnow()
-                webhook.consecutive_failures = 0
-            else:
-                webhook.last_failure_at = datetime.utcnow()
-                webhook.consecutive_failures += 1
-                webhook.total_failures += 1
-            
+                delivery.error_message = f"HTTP {response.status_code}"
         except httpx.TimeoutException:
             delivery.is_success = False
             delivery.error_message = "Request timed out"
-            webhook.consecutive_failures += 1
-            webhook.total_failures += 1
-            webhook.last_failure_at = datetime.utcnow()
-            
         except Exception as e:
             delivery.is_success = False
-            delivery.error_message = str(e)
-            webhook.consecutive_failures += 1
-            webhook.total_failures += 1
-            webhook.last_failure_at = datetime.utcnow()
-            log_failure(logger, "Webhook delivery error", e)
-        
-        # Save delivery log and update webhook
-        self.db.add(delivery)
-        await self.db.commit()
-        
-        # Check if we need to retry
-        if not delivery.is_success and attempt_number < webhook.max_retries:
-            # Schedule retry
-            delay = webhook.retry_delay_seconds * attempt_number
-            await asyncio.sleep(delay)
-            await self._deliver_to_webhook(
-                webhook, event_type, event_data, event_id,
-                attempt_number + 1
-            )
-        
-        # Disable webhook if too many consecutive failures
-        if webhook.consecutive_failures >= 10:
-            webhook.is_active = False
-            logger.warning(f"Webhook {webhook.id} disabled after 10 consecutive failures")
-            await self.db.commit()
-    
+            delivery.error_message = f"{type(e).__name__}: {e}"[:500]
+            logger.warning("Webhook %s delivery %s not sent: %s", webhook.id, delivery.id, type(e).__name__)
+
+        now = datetime.utcnow()
+        webhook.last_triggered_at = now
+        webhook.total_deliveries = (webhook.total_deliveries or 0) + 1
+        if delivery.is_success:
+            delivery.delivered_at = now
+            delivery.next_retry_at = None
+            webhook.last_success_at = now
+            webhook.consecutive_failures = 0
+        else:
+            webhook.last_failure_at = now
+            webhook.consecutive_failures = (webhook.consecutive_failures or 0) + 1
+            webhook.total_failures = (webhook.total_failures or 0) + 1
+            if delivery.attempt_number < (webhook.max_retries or 0):
+                delivery.next_retry_at = now + timedelta(
+                    seconds=(webhook.retry_delay_seconds or 60) * delivery.attempt_number)
+            else:
+                delivery.next_retry_at = None
+            if webhook.consecutive_failures >= (webhook.failure_threshold or 10):
+                webhook.is_active = False
+                webhook.disabled_reason = f"{webhook.consecutive_failures} deliveries in a row failed"
+                logger.warning("Webhook %s disabled after %d failed deliveries in a row",
+                               webhook.id, webhook.consecutive_failures)
+        return bool(delivery.is_success)
+
     def _prepare_headers(self, webhook: Webhook, payload: Dict[str, Any]) -> Dict[str, str]:
         """Prepare headers for webhook request."""
         headers = {
