@@ -23,6 +23,7 @@ from schemas.workflow_execution import (
     WorkflowTriggerCreate, WorkflowScheduleCreate
 )
 from services.iam import IAMService
+from services import run_ownership
 from services.schedule_utils import compute_next_run
 from nodes.executor import NodeExecutor
 from nodes.models import ExecutionHandedOff
@@ -49,7 +50,8 @@ FINISHED_EXECUTION_STATUSES = (
 STOPPED_RUN_ERROR = ("The run was stopped before it finished: the server running it stopped or "
                      "restarted. Start it again to retry.")
 
-# A RUNNING or PENDING run with no write to it or its steps for this long has no process running it.
+# A RUNNING or PENDING run with no recorded driver (written before drivers were recorded, see
+# services.run_ownership) and no write to it or its steps for this long has no process running it.
 # Four times the longest step timeout a shipped template sets (1800 s); waits on people and jobs
 # pause the run instead (PAUSED), so they never count.
 STRANDED_RUN_AFTER_SECONDS = 2 * 3600
@@ -73,14 +75,22 @@ def stopped_status_update_statement(execution_id: uuid.UUID):
 
 
 async def end_stranded_runs(older_than_seconds: int = STRANDED_RUN_AFTER_SECONDS) -> int:
-    """At startup, end every run a process stopped driving without ending it; returns how many.
+    """End every run whose driving process is gone without ending it; returns how many.
 
     A worker that is killed outright (SIGKILL, an instance Cloud Run removes, a crash) never reaches
-    the run task's handler, so its runs stay RUNNING or PENDING. Such a run has had no write to it or
-    to its steps for longer than any step may take. A run handed to a remote agent is driven
-    elsewhere and is left alone. Reads every tenant, so it runs as admin.
+    the run task's handler, so its runs stay RUNNING or PENDING. A run records the process driving
+    it, and the run's own task renews its heartbeat while it drives it (``services.run_ownership``);
+    a RUNNING run is ended only when that heartbeat has lapsed for ``RUN_LEASE_SECONDS``, so a run a
+    live task drives is never ended, however long its step takes or waits, and a run whose task
+    ended without ending it is. A PENDING run (created, not yet started: no task beats for it), and
+    a run with no recorded driver (written before drivers were recorded), are ended after
+    ``older_than_seconds`` with no claim (for a PENDING one) or no write to it or its steps. A run
+    handed to a remote agent is driven elsewhere and is left alone. Reads every tenant, so it runs
+    as admin.
     """
-    cutoff = datetime.utcnow() - timedelta(seconds=older_than_seconds)
+    now = datetime.utcnow()
+    cutoff = now - timedelta(seconds=older_than_seconds)
+    lapsed = now - timedelta(seconds=run_ownership.RUN_LEASE_SECONDS)
     async with get_session_maker()() as db:
         db.info["is_admin"] = True
         ended = (await db.execute(text(
@@ -89,17 +99,20 @@ async def end_stranded_runs(older_than_seconds: int = STRANDED_RUN_AFTER_SECONDS
             "  error_details = CAST(:error AS jsonb) "
             "WHERE e.status::text IN ('pending', 'running') "
             "  AND COALESCE(e.context->>'assigned_agent_id', '') = '' "
-            "  AND GREATEST(e.created_at, e.updated_at, e.started_at) < :cutoff "
-            "  AND NOT EXISTS (SELECT 1 FROM node_executions n WHERE n.execution_id = e.id "
-            "                  AND GREATEST(n.started_at, n.completed_at) >= :cutoff) "
+            "  AND CASE WHEN e.driven_by IS NOT NULL "
+            "      THEN COALESCE(e.heartbeat_at, e.created_at) "
+            "           < CASE WHEN e.status::text = 'pending' THEN CAST(:cutoff AS timestamp) "
+            "                  ELSE CAST(:lapsed AS timestamp) END "
+            "      ELSE GREATEST(e.created_at, e.updated_at, e.started_at) < :cutoff "
+            "           AND NOT EXISTS (SELECT 1 FROM node_executions n WHERE n.execution_id = e.id "
+            "                           AND GREATEST(n.started_at, n.completed_at) >= :cutoff) END "
             "RETURNING e.id, COALESCE(e.metadata->>'preview', '') = 'true'"
-        ), {"error": json.dumps({"error": STOPPED_RUN_ERROR}), "cutoff": cutoff})).all()
+        ), {"error": json.dumps({"error": STOPPED_RUN_ERROR}), "cutoff": cutoff, "lapsed": lapsed})).all()
         await db.commit()
     for execution_id, preview in ended:
         await publish_stopped_run(execution_id, preview=preview)
     if ended:
-        logger.warning("Ended %d workflow run(s) no process was driving (no activity for %d s)",
-                       len(ended), older_than_seconds)
+        logger.warning("Ended %d workflow run(s) no live process was driving", len(ended))
     return len(ended)
 
 
@@ -394,7 +407,9 @@ class WorkflowExecutionService:
             tenant_id=tenant_id,
             user_id=user_id,
             definition_version_id=version_id,
-            context=run_context
+            context=run_context,
+            # This process drives the run until another claims it (services.run_ownership).
+            **run_ownership.claim(),
         )
         
         self.db.add(execution)
@@ -495,6 +510,12 @@ class WorkflowExecutionService:
         # If agent_id provided, assign to specific agent
         if agent_id:
             execution.context["assigned_agent_id"] = str(agent_id)
+            # Driven by the agent, not by this process: its heartbeat doesn't keep the run.
+            execution.driven_by = None
+        else:
+            # This process drives the run it is about to spawn.
+            for column, value in run_ownership.claim().items():
+                setattr(execution, column, value)
 
         for node in nodes:
             # Industry-pack templates store node settings under `config`; the demo
@@ -584,12 +605,14 @@ class WorkflowExecutionService:
         approval resumer or the document dispatcher has no request, so code a
         node reaches that reads ``get_current_tenant_id()`` would otherwise
         get default-tenant."""
-        if not tenant_id:
-            return await self._execute_workflow_in_tenant(execution_id, tenant_id)
-        from core.tenant_context import TenantContext
+        # The run's heartbeat beats while this task drives it, and stops however the task ends.
+        async with run_ownership.driving(execution_id):
+            if not tenant_id:
+                return await self._execute_workflow_in_tenant(execution_id, tenant_id)
+            from core.tenant_context import TenantContext
 
-        with TenantContext(tenant_id):
-            return await self._execute_workflow_in_tenant(execution_id, tenant_id)
+            with TenantContext(tenant_id):
+                return await self._execute_workflow_in_tenant(execution_id, tenant_id)
 
     async def _execute_workflow_in_tenant(
         self, execution_id: uuid.UUID, tenant_id: Optional[str] = None
@@ -770,7 +793,7 @@ class WorkflowExecutionService:
                         update(WorkflowExecution)
                         .where(WorkflowExecution.id == execution_id)
                         .where(WorkflowExecution.status == WorkflowExecutionStatus.RESUMING)
-                        .values(status=WorkflowExecutionStatus.RUNNING)
+                        .values(status=WorkflowExecutionStatus.RUNNING, **run_ownership.claim())
                         .execution_options(synchronize_session=False)
                     )
 

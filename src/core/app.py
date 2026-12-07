@@ -193,10 +193,12 @@ class AICtrlNetApp:
                 start_loop_monitor()
             except Exception as e:
                 logger.warning(f"Loop monitor not started: {e}")
-            # Runs a killed worker left RUNNING end FAILED, saying they were stopped.
+            # Runs a killed worker left RUNNING end FAILED, saying they were stopped. A sweep over
+            # every tenant, so it runs only where the pollers do (off on a gate stack).
             try:
+                from core.background_workers import start_worker
                 from services.workflow_execution import end_stranded_runs
-                await end_stranded_runs()
+                await start_worker("stranded_run_sweep", end_stranded_runs)
             except Exception as e:
                 logger.warning(f"Could not end stranded workflow runs: {type(e).__name__}")
             # Conversation jobs past their retention window (they can carry PHI).

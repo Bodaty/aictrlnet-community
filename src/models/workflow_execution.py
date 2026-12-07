@@ -65,6 +65,11 @@ class WorkflowExecution(Base):
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     duration_ms: Mapped[Optional[int]] = mapped_column(Integer)
+
+    # The process driving the run, and when it last said it still is (services.run_ownership):
+    # the stranded-run sweep ends a run only when this heartbeat has lapsed.
+    driven_by: Mapped[Optional[str]] = mapped_column(String(128))
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime)  # naive UTC
     
     # Execution metadata
     execution_metadata: Mapped[Optional[Dict[str, Any]]] = mapped_column("metadata", JSONB)
