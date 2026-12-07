@@ -2,13 +2,17 @@
 
 from typing import Optional, Dict, Any, List
 from sqlalchemy import String, Text, JSON, Boolean, Integer, ForeignKey, Enum, DateTime, Float, UniqueConstraint
+from sqlalchemy import event
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID, JSONB
 from datetime import datetime
 import enum
+import logging
 import uuid
 
 from .base import Base
+
+logger = logging.getLogger(__name__)
 
 
 class WorkflowExecutionStatus(str, enum.Enum):
@@ -217,6 +221,22 @@ class WorkflowSchedule(Base):
     
     # Relationships
     workflow: Mapped["WorkflowDefinition"] = relationship(lazy="selectin")
+
+
+@event.listens_for(WorkflowSchedule, "before_insert")
+@event.listens_for(WorkflowSchedule, "before_update")
+def _schedule_has_a_next_run(mapper, connection, target):
+    """An active schedule written without a next run gets one: the tick starts a schedule when
+    ``next_run <= now``, and NULL is never due (hosted, 6 Dec 2026: 15 schedules, none ever run).
+    A cron that can't be read stays unset."""
+    if not target.is_active or target.next_run is not None or not target.schedule_expression:
+        return
+    from services.schedule_utils import compute_next_run
+
+    try:
+        target.next_run = compute_next_run(target.schedule_expression, target.timezone or "UTC")
+    except ValueError:
+        logger.warning("Schedule %s has a cron that can't be read; it has no next run", target.id)
 
 
 # Update WorkflowDefinition to include executions relationship
