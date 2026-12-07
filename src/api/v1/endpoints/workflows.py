@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -1245,8 +1246,10 @@ async def get_execution_details(
         details = await execution_service.get_execution_details(
             execution_id=uuid.UUID(execution_id)
         )
-    except ValueError as exc:
+    except InvalidRequest as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise failure_answer(logger, "get execution details", exc, 404)
     return details
 
 
@@ -1435,8 +1438,10 @@ async def create_workflow_schedule(
             workflow_id=uuid.UUID(workflow_id),
             schedule_data=schedule_data
         )
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "create workflow schedule", e, 400)
     return {
         "id": str(schedule.id),
         "workflow_id": str(schedule.workflow_id),
@@ -1680,8 +1685,10 @@ async def trigger_workflow_manual(
             user_id=str(user_id) if user_id else None,
             tenant_id=tenant_id,
         )
-    except ValueError as exc:
+    except InvalidRequest as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise failure_answer(logger, "trigger workflow manual", exc, 404)
 
     return {
         "execution_id": str(execution.id),

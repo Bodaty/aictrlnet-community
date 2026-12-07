@@ -60,6 +60,13 @@ class BadRequestError(BaseAPIException):
         super().__init__(message, 400, details)
 
 
+class InvalidRequest(ValueError):
+    """A ValueError whose message we wrote for the caller: it names at most what the caller sent
+    and our own state, so an API handler may answer with it. Never build one from another
+    exception's text (log that, with a reference). A ValueError, so every existing catcher still
+    takes it; a handler answers ``except InvalidRequest`` before ``except ValueError``."""
+
+
 class InternalServerError(BaseAPIException):
     """Raised when an internal server error occurs."""
     

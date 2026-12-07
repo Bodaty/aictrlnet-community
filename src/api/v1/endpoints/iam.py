@@ -19,6 +19,11 @@ from schemas.iam import (
     IAMCommunicationPatterns, IAMErrorLog,
     IAMMessageHistory
 )
+import logging
+from core.exceptions import InvalidRequest
+from core.error_refs import failure_answer
+
+logger = logging.getLogger(__name__)
 
 # Every route serves the caller's tenant (row-level security) and, for members,
 # their own agents plus the tenant's system agents (G45). Anything else answers
@@ -42,8 +47,10 @@ async def create_agent(
     service = await _service(db, current_user)
     try:
         return await service.create_agent(agent_data)
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "create agent", e, 409)
 
 
 @router.get("/agents", response_model=List[IAMAgentResponse])
@@ -116,8 +123,10 @@ async def update_agent(
     service = await _service(db, current_user)
     try:
         agent = await service.update_agent(agent_id, agent_update)
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "update agent", e, 409)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
     return agent

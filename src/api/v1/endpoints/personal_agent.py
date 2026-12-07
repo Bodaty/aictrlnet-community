@@ -24,6 +24,7 @@ from services.personal_agent_service import PersonalAgentService
 from services.onboarding_service import OnboardingService
 import logging
 from core.error_refs import failure_answer
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -136,8 +137,10 @@ async def add_personal_workflow(
     service = PersonalAgentService(db)
     try:
         return await service.add_workflow(get_safe_user_id(current_user), workflow_id)
-    except ValueError as exc:
+    except InvalidRequest as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise failure_answer(logger, "add personal workflow", exc, 400)
 
 
 @router.delete("/workflows/{workflow_id}", response_model=WorkflowRemoveResponse)
@@ -152,8 +155,10 @@ async def remove_personal_workflow(
     service = PersonalAgentService(db)
     try:
         return await service.remove_workflow(get_safe_user_id(current_user), workflow_id)
-    except ValueError as exc:
+    except InvalidRequest as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise failure_answer(logger, "remove personal workflow", exc, 404)
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ from core import background_tasks
 from core.database import get_session_maker
 from core.tenant_context import get_current_tenant_id
 from core.utc import as_utc
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -339,10 +340,10 @@ class WorkflowExecutionService:
         workflow = result.scalar_one_or_none()
         
         if not workflow:
-            raise ValueError(f"Workflow {workflow_id} not found")
+            raise InvalidRequest(f"Workflow {workflow_id} not found")
         
         if not workflow.active:
-            raise ValueError(f"Workflow {workflow_id} is not active")
+            raise InvalidRequest(f"Workflow {workflow_id} is not active")
 
         # Every run counts against the workflow's tenant's plan, however it
         # starts (REST, schedule, trigger, chat tool).
@@ -358,7 +359,7 @@ class WorkflowExecutionService:
         # workflow and its newest version afresh, after they have run.
         await self.db.refresh(workflow)
         if not workflow.active:
-            raise ValueError(f"Workflow {workflow_id} is not active")
+            raise InvalidRequest(f"Workflow {workflow_id} is not active")
         version_id = await current_version_id(self.db, str(workflow_id))
         version = await get_version(self.db, version_id) if version_id else None
 
@@ -434,10 +435,10 @@ class WorkflowExecutionService:
         execution = result.scalar_one_or_none()
         
         if not execution:
-            raise ValueError(f"Execution {execution_id} not found")
+            raise InvalidRequest(f"Execution {execution_id} not found")
         
         if execution.status != WorkflowExecutionStatus.PENDING:
-            raise ValueError(f"Execution {execution_id} is not in pending state")
+            raise InvalidRequest(f"Execution {execution_id} is not in pending state")
         
         # Read the definition and build the node rows before anything is committed: a
         # malformed node used to fail here after the run was already committed RUNNING,
@@ -454,7 +455,7 @@ class WorkflowExecutionService:
                 "node_positions": malformed,
             }
             await self.db.commit()
-            raise ValueError(
+            raise InvalidRequest(
                 f"Execution {execution_id} not started: steps at positions {malformed} have no id or type"
             )
 
@@ -1427,7 +1428,7 @@ class WorkflowExecutionService:
         execution = result.scalar_one_or_none()
         
         if not execution:
-            raise ValueError(f"Execution {execution_id} not found")
+            raise InvalidRequest(f"Execution {execution_id} not found")
         
         definition_version = None
         if execution.definition_version_id:

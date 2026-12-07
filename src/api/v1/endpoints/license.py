@@ -18,6 +18,8 @@ from schemas.license import (
     LicenseUpgradeRequest,
     LicenseUpgradeResponse
 )
+from core.exceptions import InvalidRequest
+from core.error_refs import failure_answer
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -157,8 +159,10 @@ async def upgrade_license(
             plan=request.target_plan.lower(),
             billing_period=request.billing_period,
         )
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "upgrade license", e, 400)
     except Exception as e:
         logger.error(f"Error creating Stripe checkout session: {e}")
         raise HTTPException(

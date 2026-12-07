@@ -28,6 +28,8 @@ from schemas.marketplace import (
 )
 from services.marketplace_service import MarketplaceService
 from api.v1.endpoints._auth_helpers import get_safe_user_id
+from core.exceptions import InvalidRequest
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -236,11 +238,13 @@ async def uninstall_item(
     service = MarketplaceService(db)
     try:
         return await service.uninstall(installation_id, user_id)
-    except ValueError as exc:
+    except InvalidRequest as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         )
+    except ValueError as exc:
+        raise failure_answer(logger, "uninstall item", exc, status.HTTP_404_NOT_FOUND)
 
 
 # ── My Installations ────────────────────────────────────────────────────────

@@ -12,6 +12,7 @@ from core.ssrf import SSRFError
 from services.bridge import BridgeService
 import logging
 from core.error_refs import failure_answer
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -133,8 +134,10 @@ async def create_bridge_connection(
     except SSRFError as e:
         logger.warning("Refused a bridge url: %s", e)
         raise HTTPException(status_code=400, detail="a url in the bridge settings is not an allowed destination") from None
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "create bridge connection", e, 400)
     
     return BridgeConnectionResponse(
         id=connection.id,
@@ -225,8 +228,10 @@ async def sync_bridge_connection(
     except SSRFError as e:
         logger.warning("Refused a bridge url: %s", e)
         raise HTTPException(status_code=400, detail="a url in the bridge settings is not an allowed destination") from None
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "sync bridge connection", e, 404)
     except Exception as e:
         raise failure_answer(logger, "sync bridge connection", e)
 
@@ -251,8 +256,10 @@ async def get_bridge_data(
         
         return BridgeDataResponse(**data)
         
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "get bridge data", e, 404)
 
 
 @router.delete("/connections/{connection_id}")
@@ -342,5 +349,7 @@ async def get_bridge_logs(
         
         return {"logs": logs}
         
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "get bridge logs", e, 404)

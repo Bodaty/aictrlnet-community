@@ -32,6 +32,8 @@ from services.stripe_service import StripeService, SELF_SERVE_PLANS
 from services.trial_code_service import redeem_trial_code, TrialCodeError
 from core.config import get_settings
 from core.utc import as_utc, utc_now
+from core.exceptions import InvalidRequest
+from core.error_refs import failure_answer
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -70,7 +72,7 @@ async def get_billing_portal(
     try:
         portal_url = await stripe_service.get_billing_portal_url(user_id)
         return BillingPortalResponse(portal_url=portal_url)
-    except ValueError as e:
+    except InvalidRequest as e:
         # User doesn't have billing info (e.g., community edition)
         raise HTTPException(
             status_code=404,
@@ -80,6 +82,8 @@ async def get_billing_portal(
                 "redirect": "/pricing"
             }
         )
+    except ValueError as e:
+        raise failure_answer(logger, "get billing portal", e, 404)
     except Exception as e:
         logger.error(f"Error getting billing portal URL: {e}")
         raise HTTPException(status_code=500, detail="Failed to get billing portal URL")
@@ -163,8 +167,10 @@ async def start_trial(
             trial_days=trial_days,
             trial_end=trial_end
         )
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise failure_answer(logger, "start trial", e, 400)
     except Exception as e:
         logger.error(f"Error starting trial: {e}")
         raise HTTPException(status_code=500, detail="Failed to start trial")

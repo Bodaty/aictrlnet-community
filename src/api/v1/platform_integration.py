@@ -49,6 +49,7 @@ from services.platform_monitoring_service import PlatformMonitoringService
 from services.platform_cost_optimizer import PlatformCostOptimizer, SessionTenantConflict
 from services.platform_execution_cache import PlatformExecutionCache
 from core.error_refs import failure_answer
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -1652,11 +1653,13 @@ async def receive_platform_webhook(
     except WebhookTenantConflictError as e:
         # Webhooks of two tenants verify it: picking one would hand one tenant's event to another.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
         )
+    except ValueError as e:
+        raise failure_answer(logger, "receive platform webhook", e, status.HTTP_400_BAD_REQUEST)
     except Exception as e:
         logger.error(f"Error processing webhook: {e}")
         raise HTTPException(

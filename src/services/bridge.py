@@ -9,6 +9,7 @@ from datetime import datetime
 
 from core.ssrf import pin_outbound_client, validate_outbound_url
 from models.community import BridgeConnection, BridgeSync
+from core.exceptions import InvalidRequest
 
 
 def check_outbound(source_type: str, target_type: str, config: Dict[str, Any]) -> None:
@@ -69,9 +70,9 @@ class BridgeService:
         """Create a new bridge connection."""
         # Validate types
         if source_type not in self.SUPPORTED_TYPES["source"]:
-            raise ValueError(f"Unsupported source type: {source_type}")
+            raise InvalidRequest(f"Unsupported source type: {source_type}")
         if target_type not in self.SUPPORTED_TYPES["target"]:
-            raise ValueError(f"Unsupported target type: {target_type}")
+            raise InvalidRequest(f"Unsupported target type: {target_type}")
         check_outbound(source_type, target_type, config)
 
         connection = BridgeConnection(
@@ -131,10 +132,10 @@ class BridgeService:
         """Synchronize a bridge connection."""
         connection = await self.get_connection(connection_id)
         if not connection:
-            raise ValueError(f"Bridge connection '{connection_id}' not found")
+            raise InvalidRequest(f"Bridge connection '{connection_id}' not found")
         
         if connection.status != "active" and not force:
-            raise ValueError(f"Connection is not active (status: {connection.status})")
+            raise InvalidRequest(f"Connection is not active (status: {connection.status})")
         check_outbound(connection.source_type, connection.target_type, connection.config)
 
         start_time = time.time()
@@ -298,7 +299,7 @@ class BridgeService:
         """Get sync history data from a bridge connection."""
         connection = await self.get_connection(connection_id)
         if not connection:
-            raise ValueError(f"Bridge connection '{connection_id}' not found")
+            raise InvalidRequest(f"Bridge connection '{connection_id}' not found")
 
         # Query real BridgeSync records for this connection
         total_query = select(func.count(BridgeSync.id)).where(
@@ -369,7 +370,7 @@ class BridgeService:
         """Get logs for a bridge connection derived from sync history."""
         connection = await self.get_connection(connection_id)
         if not connection:
-            raise ValueError(f"Bridge connection '{connection_id}' not found")
+            raise InvalidRequest(f"Bridge connection '{connection_id}' not found")
 
         # Derive logs from BridgeSync records
         conditions = [BridgeSync.connection_id == connection_id]

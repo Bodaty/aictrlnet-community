@@ -28,6 +28,7 @@ from schemas.marketplace import (
     MarketplaceInstallationListResponse,
     MarketplaceUninstallResponse,
 )
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ class MarketplaceService:
         )
         item = item_result.scalar_one_or_none()
         if item is None:
-            raise ValueError("Marketplace item not found or not published")
+            raise InvalidRequest("Marketplace item not found or not published")
 
         # Check for existing active installation by this user for this item
         existing_result = await self.db.execute(
@@ -187,7 +188,7 @@ class MarketplaceService:
             )
         )
         if existing_result.scalar_one_or_none() is not None:
-            raise ValueError("Item is already installed")
+            raise InvalidRequest("Item is already installed")
 
         # Community install limit
         await self._check_install_limit(user_id)
@@ -220,7 +221,7 @@ class MarketplaceService:
         )
         active_count = count_result.scalar() or 0
         if active_count >= COMMUNITY_INSTALL_LIMIT:
-            raise ValueError(
+            raise InvalidRequest(
                 f"Community edition limits installations to {COMMUNITY_INSTALL_LIMIT}. "
                 "Upgrade to Business for unlimited installations."
             )
@@ -242,7 +243,7 @@ class MarketplaceService:
         )
         installation = result.scalar_one_or_none()
         if installation is None:
-            raise ValueError("Installation not found or already uninstalled")
+            raise InvalidRequest("Installation not found or already uninstalled")
 
         installation.status = "uninstalled"
         installation.uninstalled_at = datetime.utcnow()

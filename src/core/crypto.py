@@ -16,6 +16,7 @@ import logging
 from functools import lru_cache
 
 from core.config import _DEPLOY_ENVIRONMENTS
+from core.exceptions import InvalidRequest
 
 
 _logger = logging.getLogger(__name__)
@@ -181,7 +182,7 @@ class SecretCipher:
     def __init__(self, fernet_keys: Sequence[Union[str, bytes]]):
         keys = [k.decode() if isinstance(k, bytes) else k for k in fernet_keys]
         if not keys:
-            raise ValueError("SecretCipher needs at least one key")
+            raise InvalidRequest("SecretCipher needs at least one key")
         self._fernet = MultiFernet([Fernet(k.encode()) for k in keys])
         self._aead = [AESGCM(_aes_256_key(k)) for k in keys]
 

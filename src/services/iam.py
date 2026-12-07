@@ -26,6 +26,7 @@ from schemas.iam import (
 )
 from core import background_tasks
 from core.utc import as_utc, utc_now
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -152,11 +153,11 @@ class IAMService:
         else:
             owner = owner_user_id
         if not system and not owner:
-            raise ValueError("An IAM agent needs an owner, or must be created as a system agent")
+            raise InvalidRequest("An IAM agent needs an owner, or must be created as a system agent")
 
         tenant_id = writer_tenant(self.db)
         if await self._name_taken(tenant_id, owner, agent_data.name):
-            raise ValueError("An IAM agent with this name already exists")
+            raise InvalidRequest("An IAM agent with this name already exists")
 
         agent = IAMAgent(id=uuid.uuid4(), tenant_id=tenant_id, owner_user_id=owner,
                          **agent_data.model_dump())
@@ -174,7 +175,7 @@ class IAMService:
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
-            raise ValueError("An IAM agent with this name already exists")
+            raise InvalidRequest("An IAM agent with this name already exists")
         await self.db.refresh(agent)
         return IAMAgentResponse.model_validate(agent)
     
@@ -218,7 +219,7 @@ class IAMService:
         update_data = agent_update.model_dump(exclude_unset=True)
         if update_data.get("name") and update_data["name"] != agent.name:
             if await self._name_taken(agent.tenant_id, agent.owner_user_id, update_data["name"]):
-                raise ValueError("An IAM agent with this name already exists")
+                raise InvalidRequest("An IAM agent with this name already exists")
         for field, value in update_data.items():
             setattr(agent, field, value)
         

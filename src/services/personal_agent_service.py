@@ -26,6 +26,7 @@ from schemas.personal_agent import (
     WorkflowAddResponse,
     WorkflowRemoveResponse,
 )
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -274,7 +275,7 @@ class PersonalAgentService:
         try:
             template_id = uuid.UUID(str(workflow_id))
         except ValueError:
-            raise ValueError(f"Workflow template {workflow_id} not found")
+            raise InvalidRequest(f"Workflow template {workflow_id} not found")
         visible = (await self.db.execute(
             select(WorkflowTemplate.id).where(
                 WorkflowTemplate.id == template_id,
@@ -284,7 +285,7 @@ class PersonalAgentService:
             )
         )).scalar_one_or_none()
         if visible is None:
-            raise ValueError(f"Workflow template {workflow_id} not found")
+            raise InvalidRequest(f"Workflow template {workflow_id} not found")
         workflow_id = str(template_id)
         config_resp = await self.get_or_create_config(user_id)
 
@@ -297,7 +298,7 @@ class PersonalAgentService:
         config = result.scalar_one_or_none()
 
         if not config:
-            raise ValueError("Personal agent config not found")
+            raise InvalidRequest("Personal agent config not found")
 
         workflows: List[str] = list(config.active_workflows or [])
         max_workflows = config.max_workflows or COMMUNITY_MAX_WORKFLOWS
@@ -312,7 +313,7 @@ class PersonalAgentService:
             )
 
         if len(workflows) >= max_workflows:
-            raise ValueError(
+            raise InvalidRequest(
                 f"You've reached the Community Edition limit of {max_workflows} "
                 "personal workflows. Upgrade to Business Edition for unlimited workflows."
             )
@@ -361,7 +362,7 @@ class PersonalAgentService:
         workflows: List[str] = list(config.active_workflows or [])
 
         if workflow_id not in workflows:
-            raise ValueError(f"Workflow {workflow_id} is not in your personal list.")
+            raise InvalidRequest(f"Workflow {workflow_id} is not in your personal list.")
 
         workflows.remove(workflow_id)
         config.active_workflows = workflows

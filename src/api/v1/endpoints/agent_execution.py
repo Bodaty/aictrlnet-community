@@ -17,6 +17,11 @@ from core.security import get_current_active_user
 from models.user import User
 from services.agent_config_service import AgentConfigService
 from services.agent_execution_basic import _basic_executor as executor
+import logging
+from core.exceptions import InvalidRequest
+from core.error_refs import failure_answer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -129,11 +134,13 @@ async def configure_api(
             config=request.config
         )
         return result
-    except ValueError as e:
+    except InvalidRequest as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
         )
+    except ValueError as e:
+        raise failure_answer(logger, "configure", e, status.HTTP_400_BAD_REQUEST)
 
 
 @router.post("/config/enable-agent", response_model=Dict[str, Any])

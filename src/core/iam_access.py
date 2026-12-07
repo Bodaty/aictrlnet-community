@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from core.tenant_context import DEFAULT_TENANT_ID
 from core.user_utils import get_safe_attr, get_safe_user_id
+from core.exceptions import InvalidRequest
 
 # Where existing agents with no knowable owner were parked by the G45
 # migration. No user, signup or session holds this tenant, so RLS hides the
@@ -71,7 +72,7 @@ async def grant_tenant_admin(db, user_id: Any, tenant_id: Optional[str]) -> None
     uid = _clean_id(user_id)
     tid = str(tenant_id) if tenant_id else None
     if not uid or not tid or tid == DEFAULT_TENANT_ID:
-        raise ValueError("a tenant administrator needs a user and a tenant other than the shared default")
+        raise InvalidRequest("a tenant administrator needs a user and a tenant other than the shared default")
     if not _TENANT_ADMIN_GRANTS:
         raise TenantAdminUnavailable("this edition has no tenant administrator role")
     for grant in _TENANT_ADMIN_GRANTS:

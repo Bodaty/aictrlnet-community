@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from llm.tier_resolver import normalize_provider
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ async def save_org_llm_settings(
     )
     tenant = result.scalar_one_or_none()
     if not tenant:
-        raise ValueError(f"Tenant {tenant_id} not found")
+        raise InvalidRequest(f"Tenant {tenant_id} not found")
 
     current_settings = dict(tenant.settings or {})
 

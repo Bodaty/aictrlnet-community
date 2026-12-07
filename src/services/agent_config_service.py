@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from core.config import get_settings
 from models.user import User
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ class AgentConfigService:
     ) -> Dict[str, Any]:
         """Update API key for a provider (only one allowed)."""
         if provider not in self.ALLOWED_PROVIDERS:
-            raise ValueError(f"Provider {provider} not allowed in Community Edition")
+            raise InvalidRequest(f"Provider {provider} not allowed in Community Edition")
         
         result = await db.execute(
             select(User).where(User.id == user_id)
@@ -55,7 +56,7 @@ class AgentConfigService:
         user = result.scalar_one_or_none()
         
         if not user:
-            raise ValueError("User not found")
+            raise InvalidRequest("User not found")
         
         # Initialize preferences if needed
         if not user.preferences:

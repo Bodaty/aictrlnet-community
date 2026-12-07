@@ -17,6 +17,7 @@ from sqlalchemy import select
 from core.config import get_settings
 from models.subscription import Subscription, SubscriptionPlan, PaymentMethod, SubscriptionStatus
 from models import User
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -103,11 +104,12 @@ class StripeService:
 
         env_var = PLAN_PRICE_MAP.get(plan)
         if not env_var:
-            raise ValueError(f"Unknown plan: {plan}")
+            raise InvalidRequest(f"Unknown plan: {plan}")
 
         price_id = getattr(self.settings, env_var, "")
         if not price_id:
-            raise ValueError(
+            # Our sentence: names the setting to fill in, never its value (card 3 answers it).
+            raise InvalidRequest(
                 f"Stripe Price ID not configured for plan '{plan}'. "
                 f"Set {env_var} in your environment variables."
             )
@@ -166,11 +168,11 @@ class StripeService:
         card entry required.
         """
         if plan not in SELF_SERVE_PLANS:
-            raise ValueError(_NOT_SELF_SERVE.format(plan=plan))
+            raise InvalidRequest(_NOT_SELF_SERVE.format(plan=plan))
 
         existing = await self._get_user_subscription(user_id)
         if self._has_live_stripe_subscription(existing):
-            raise ValueError(
+            raise InvalidRequest(
                 "You already have a paid subscription. Change your plan from the billing page "
                 "instead of starting a new checkout."
             )
@@ -209,7 +211,7 @@ class StripeService:
         Stripe actually applied.
         """
         if plan not in SELF_SERVE_PLANS:
-            raise ValueError(_NOT_SELF_SERVE.format(plan=plan))
+            raise InvalidRequest(_NOT_SELF_SERVE.format(plan=plan))
 
         subscription = await self._get_user_subscription(user_id)
         if not self._has_live_stripe_subscription(subscription):
@@ -222,9 +224,9 @@ class StripeService:
         stripe_sub = stripe.Subscription.retrieve(subscription.stripe_subscription_id)
         items = (stripe_sub.get("items") or {}).get("data") or []
         if not items:
-            raise ValueError("The Stripe subscription has no items to change.")
+            raise InvalidRequest("The Stripe subscription has no items to change.")
         if self._item_price_id(items[0]) == price_id:
-            raise ValueError("You are already on that plan and billing period.")
+            raise InvalidRequest("You are already on that plan and billing period.")
 
         updated = stripe.Subscription.modify(
             subscription.stripe_subscription_id,
@@ -247,7 +249,7 @@ class StripeService:
         """Undo a scheduled cancellation in Stripe."""
         subscription = await self._get_user_subscription(user_id)
         if not self._has_live_stripe_subscription(subscription):
-            raise ValueError("No paid subscription to resume")
+            raise InvalidRequest("No paid subscription to resume")
 
         stripe = self._get_stripe()
         stripe.Subscription.modify(
@@ -286,9 +288,9 @@ class StripeService:
         # Get user
         user = await self.db.get(User, user_id)
         if not user:
-            raise ValueError("User not found")
+            raise InvalidRequest("User not found")
         if not user.tenant_id:
-            raise ValueError("Your account has no organization; contact support to buy a plan.")
+            raise InvalidRequest("Your account has no organization; contact support to buy a plan.")
 
         # Get the pre-created Price ID from configuration
         price_id = self._get_price_id(plan, billing_period)
@@ -1030,7 +1032,7 @@ class StripeService:
         subscription = result.scalar_one_or_none()
 
         if not subscription or not subscription.stripe_subscription_id:
-            raise ValueError("No active subscription found")
+            raise InvalidRequest("No active subscription found")
 
         try:
             if immediate:
@@ -1079,7 +1081,7 @@ class StripeService:
         subscription = result.scalar_one_or_none()
 
         if not subscription or not subscription.stripe_customer_id:
-            raise ValueError("No active subscription. Subscribe to a plan first to manage billing.")
+            raise InvalidRequest("No active subscription. Subscribe to a plan first to manage billing.")
 
         try:
             session = stripe.billing_portal.Session.create(

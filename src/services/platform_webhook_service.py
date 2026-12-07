@@ -28,6 +28,7 @@ from schemas.platform_integration import (
 )
 from services.platform_adapters import PlatformAdapterService
 from core.error_refs import log_failure
+from core.exceptions import InvalidRequest
 
 logger = logging.getLogger(__name__)
 
@@ -354,7 +355,7 @@ class PlatformWebhookService:
         platform = PlatformType(getattr(platform, "value", platform))
         handler = self.handlers.get(platform)
         if not handler:
-            raise ValueError(f"No handler for platform {platform.value}")
+            raise InvalidRequest(f"No handler for platform {platform.value}")
 
         # An inbound event names no tenant. It belongs to the tenant of the webhook whose
         # secret verifies it, so the secrets are read on a session that sees every tenant's
@@ -398,7 +399,7 @@ class PlatformWebhookService:
         try:
             body_data = json.loads(body)
         except json.JSONDecodeError:
-            raise ValueError("Invalid JSON in webhook body")
+            raise InvalidRequest("Invalid JSON in webhook body")
         
         # Parse event
         event = await handler.parse_event(headers, body_data)
