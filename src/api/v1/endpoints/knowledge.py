@@ -29,6 +29,10 @@ from schemas.knowledge import (
     KnowledgeItemResponse,
     SuggestionItem
 )
+import logging
+from core.error_refs import failure_answer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -321,7 +325,7 @@ async def refresh_knowledge_index(
             "success": True
         }
     except Exception as e:
-        raise HTTPException(500, f"Failed to refresh knowledge index: {str(e)}")
+        raise failure_answer(logger, "refresh knowledge index", e)
 
 
 # Helper functions

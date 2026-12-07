@@ -13,6 +13,7 @@ import logging
 
 from core.database import get_db
 from core.dependencies import get_current_user_safe
+from api.v1.endpoints._auth_helpers import get_safe_user_id
 from services.mcp_unified import UnifiedMCPService
 from services.mcp_agent_tool_provider import MCPAgentToolProvider, MCPEnabledAgentService
 from schemas.mcp import (
@@ -24,6 +25,7 @@ from schemas.mcp import (
     MCPToolInjectionResponse,
     MCPToolsSummaryResponse
 )
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -96,11 +98,7 @@ async def list_agent_available_tools(
         )
 
     except Exception as e:
-        logger.error(f"Failed to list MCP tools: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to list MCP tools: {str(e)}"
-        )
+        raise failure_answer(logger, "list MCP tools", e)
 
 
 @router.get("/tools/summary", response_model=MCPToolsSummaryResponse)
@@ -120,11 +118,7 @@ async def get_tools_summary(
         return MCPToolsSummaryResponse(**summary)
 
     except Exception as e:
-        logger.error(f"Failed to get tools summary: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to get tools summary: {str(e)}"
-        )
+        raise failure_answer(logger, "get tools summary", e)
 
 
 @router.get("/tools/{tool_name}", response_model=MCPAgentToolResponse)
@@ -160,11 +154,7 @@ async def get_tool_by_name(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get tool {tool_name}: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to get tool: {str(e)}"
-        )
+        raise failure_answer(logger, "get tool", e)
 
 
 @router.post("/execute", response_model=MCPAgentExecutionResponse)
@@ -188,7 +178,7 @@ async def execute_agent_with_mcp(
         from services.agent_execution_basic import AgentExecutionService
 
         tool_provider = await get_tool_provider()
-        agent_service = AgentExecutionService(db, current_user["id"])
+        agent_service = AgentExecutionService(db, get_safe_user_id(current_user))
 
         mcp_agent_service = MCPEnabledAgentService(agent_service, tool_provider)
 
@@ -248,7 +238,7 @@ async def inject_mcp_tools_into_agent(
             )
 
         tool_provider = await get_tool_provider()
-        agent_service = AgentExecutionService(db, current_user["id"])
+        agent_service = AgentExecutionService(db, get_safe_user_id(current_user))
 
         # Get current agent config
         agent_config = await agent_service.get_agent_config(agent_id)
@@ -287,11 +277,7 @@ async def inject_mcp_tools_into_agent(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to inject MCP tools into agent {agent_id}: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to inject MCP tools: {str(e)}"
-        )
+        raise failure_answer(logger, "inject MCP tools", e)
 
 
 @router.post("/tools/refresh")
@@ -322,11 +308,7 @@ async def refresh_tools_cache(
         }
 
     except Exception as e:
-        logger.error(f"Failed to refresh tools cache: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to refresh cache: {str(e)}"
-        )
+        raise failure_answer(logger, "refresh cache", e)
 
 
 async def cleanup_mcp_singletons():

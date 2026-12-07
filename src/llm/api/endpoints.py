@@ -18,6 +18,7 @@ from ..models import (
     LLMRequest, LLMResponse, ModelInfo, CostEstimate,
     UsageStats, WorkflowStep
 )
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +117,7 @@ async def generate_text(
         return response
 
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Generation failed: {str(e)}"
-        )
+        raise failure_answer(logger, "generate text", e)
 
 
 @router.get("/models/system-defaults")
@@ -145,10 +143,7 @@ async def get_available_models(
     try:
         return await llm_service.get_available_models()
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get models: {str(e)}"
-        )
+        raise failure_answer(logger, "get models", e)
 
 
 @router.post("/estimate-cost", response_model=CostEstimate)
@@ -170,10 +165,7 @@ async def estimate_cost(
             model=request.model
         )
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Cost estimation failed: {str(e)}"
-        )
+        raise failure_answer(logger, "estimate cost", e)
 
 
 @router.post("/workflow/generate", response_model=List[WorkflowStep])
@@ -209,10 +201,7 @@ async def generate_workflow_steps(
         # workflow steps" — success reported, nothing delivered.
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=e.message)
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Workflow generation failed: {str(e)}"
-        )
+        raise failure_answer(logger, "generate workflow steps", e)
 
 
 @router.post("/structured/generate")
@@ -248,10 +237,7 @@ async def generate_structured(
         # answered 200 with {} — success reported, nothing delivered.
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=e.message)
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Structured generation failed: {str(e)}"
-        )
+        raise failure_answer(logger, "generate structured", e)
 
 
 @router.get("/usage/stats", response_model=UsageStats)
@@ -274,10 +260,7 @@ async def get_usage_stats(
         return stats
         
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get usage stats: {str(e)}"
-        )
+        raise failure_answer(logger, "get usage stats", e)
 
 
 @router.get("/health")
@@ -548,7 +531,4 @@ async def get_model_provider_status(
         }
 
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get provider status: {str(e)}"
-        )
+        raise failure_answer(logger, "get provider status", e)

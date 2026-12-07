@@ -79,6 +79,7 @@ from adapters.models import AdapterConfig
 from models import MCPServer, MCPServerCapability, User
 from models.community_complete import MCPAsyncTask, MCPTaskState as MCPTaskStateModel
 from datetime import datetime
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ async def _assert_outbound_url_allowed(url: str) -> None:
     try:
         await asyncio.to_thread(validate_outbound_url, url)
     except SSRFError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="url is not an allowed destination") from None
 
 
 def _assert_may_run_stdio(current_user) -> None:
@@ -492,11 +493,7 @@ async def register_mcp_server(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to register MCP server: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to register server: {str(e)}"
-        )
+        raise failure_answer(logger, "register server", e)
 
 
 @router.get("/servers", response_model=MCPServerList)
@@ -598,11 +595,7 @@ async def list_mcp_servers(
         )
 
     except Exception as e:
-        logger.error(f"Failed to list MCP servers: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list servers: {str(e)}"
-        )
+        raise failure_answer(logger, "list servers", e)
 
 
 @router.get("/servers/{server_id}", response_model=MCPServerResponse)
@@ -1046,11 +1039,7 @@ async def execute_mcp_task(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Task execution failed: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Task execution failed: {str(e)}"
-        )
+        raise failure_answer(logger, "execute the task", e)
 
 
 @router.get("/test")
@@ -1085,11 +1074,7 @@ async def test_mcp_connection(
             "error": f"MCP server unavailable: {str(e)}"
         }
     except Exception as e:
-        logger.error(f"MCP test failed unexpectedly: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"MCP test failed: {str(e)}"
-        )
+        raise failure_answer(logger, "test the MCP connection", e)
 
 
 # ============================================================
@@ -1246,11 +1231,7 @@ async def connect_to_mcp_server(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to connect to MCP server: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to connect: {str(e)}"
-        )
+        raise failure_answer(logger, "connect", e)
 
 
 @router.post("/servers/{server_id}/disconnect")
@@ -1300,11 +1281,7 @@ async def disconnect_from_mcp_server(
         }
 
     except Exception as e:
-        logger.error(f"Failed to disconnect from MCP server: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to disconnect: {str(e)}"
-        )
+        raise failure_answer(logger, "disconnect", e)
 
 
 @router.get("/servers/{server_id}/tools")
@@ -1382,11 +1359,7 @@ async def list_server_tools(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to list tools: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list tools: {str(e)}"
-        )
+        raise failure_answer(logger, "list tools", e)
 
 
 @router.post("/servers/{server_id}/tools/{tool_name}/call")
@@ -1498,11 +1471,7 @@ async def call_mcp_tool(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to call tool {tool_name}: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to call tool: {str(e)}"
-        )
+        raise failure_answer(logger, "call tool", e)
 
 
 @router.get("/servers/{server_id}/resources")
@@ -1556,11 +1525,7 @@ async def list_server_resources(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to list resources: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list resources: {str(e)}"
-        )
+        raise failure_answer(logger, "list resources", e)
 
 
 @router.get("/connections")
@@ -1699,11 +1664,7 @@ async def create_async_task(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to create async task: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create task: {str(e)}"
-        )
+        raise failure_answer(logger, "create task", e)
 
 
 @router.get("/tasks", response_model=MCPAsyncTaskList)
@@ -1793,11 +1754,7 @@ async def list_async_tasks(
         )
 
     except Exception as e:
-        logger.error(f"Failed to list async tasks: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list tasks: {str(e)}"
-        )
+        raise failure_answer(logger, "list tasks", e)
 
 
 # NOTE: This route MUST be defined before /tasks/{task_token} to avoid path conflicts
@@ -2377,8 +2334,4 @@ async def complete_elicitation(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error completing elicitation: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to complete elicitation: {str(e)}"
-        )
+        raise failure_answer(logger, "complete elicitation", e)

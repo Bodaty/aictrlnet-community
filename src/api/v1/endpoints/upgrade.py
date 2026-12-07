@@ -28,6 +28,7 @@ from schemas.upgrade import (
     LimitOverrideRequest,
     LimitOverrideResponse
 )
+from core.error_refs import failure_answer
 from core.utc import as_utc, utc_now
 
 logger = logging.getLogger(__name__)
@@ -296,11 +297,7 @@ async def start_feature_trial(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to start trial: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to start trial: {str(e)}"
-        )
+        raise failure_answer(logger, "start trial", e)
 
 
 @router.post("/cancel")

@@ -23,6 +23,10 @@ from schemas.workflow_templates import (
 )
 from services.workflow_template_service import create_workflow_template_service
 from core.exceptions import NotFoundError, ForbiddenError, ValidationError
+import logging
+from core.error_refs import failure_answer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/workflow-templates", tags=["workflow-templates"])
 template_service = create_workflow_template_service()
@@ -180,7 +184,7 @@ async def get_template_health(
         }
         
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "get template health", e)
 
 
 @router.get("/{template_id}", response_model=WorkflowTemplateDetail)
@@ -347,7 +351,7 @@ async def create_template(
     except ValidationError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise failure_answer(logger, "create template", e)
 
 
 @router.post("/initialize-system-templates", response_model=SuccessResponse)
@@ -368,4 +372,4 @@ async def initialize_system_templates(
             message=f"Successfully initialized {count} system templates"
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "initialize system templates", e)

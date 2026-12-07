@@ -10,6 +10,10 @@ from core.dependencies import require_superuser
 from core.security import get_current_active_user
 from core.ssrf import SSRFError
 from services.bridge import BridgeService
+import logging
+from core.error_refs import failure_answer
+
+logger = logging.getLogger(__name__)
 
 # Platform administrators only, every route, until bridges carry a tenant: the tables have
 # no tenant column and the service queries them unscoped, so any signed-in user could read
@@ -222,7 +226,7 @@ async def sync_bridge_connection(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Sync failed: {str(e)}")
+        raise failure_answer(logger, "sync bridge connection", e)
 
 
 @router.get("/connections/{connection_id}/data", response_model=BridgeDataResponse)

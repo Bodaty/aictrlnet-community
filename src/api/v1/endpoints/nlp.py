@@ -20,6 +20,7 @@ from services.workflow_identity import ReservedWorkflowName
 from services.workflow_template_service import create_workflow_template_service
 # WorkflowTemplates removed - using WorkflowTemplateService through NLPService
 from models.user import User
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -97,11 +98,7 @@ async def process_natural_language(
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         import traceback
-        logger.error(f"Error in NLP endpoint: {str(e)}\n{traceback.format_exc()}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error processing natural language: {str(e)}"
-        )
+        raise failure_answer(logger, "process natural language", e)
 
 
 @router.post("/process/stream")
@@ -312,10 +309,7 @@ async def analyze_text(
         return response
         
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error analyzing text: {str(e)}"
-        )
+        raise failure_answer(logger, "analyze text", e)
 
 
 @router.post("/analyze-intent")
@@ -345,10 +339,7 @@ async def analyze_intent(
             "confidence": 0.85  # Mock confidence for now
         }
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error analyzing intent: {str(e)}"
-        )
+        raise failure_answer(logger, "analyze intent", e)
 
 
 @router.get("/models")
@@ -396,10 +387,7 @@ async def convert_plan_to_workflow(
         edges = actual_plan.get("edges", actual_plan.get("connections", []))
         return {"nodes": nodes, "edges": edges}
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error converting plan: {str(e)}"
-        )
+        raise failure_answer(logger, "convert plan to workflow", e)
 
 
 @router.get("/templates/preview/{template_id}")

@@ -24,6 +24,7 @@ from services.data_quality_service import DataQualityService
 from core.usage_tracker import UsageTracker
 from models.data_quality import QualityDimension, QualityDimensionCategory
 from api.v1.endpoints._auth_helpers import get_safe_attr, get_safe_user_id
+from core.error_refs import failure_answer
 
 router = APIRouter()
 
@@ -104,7 +105,7 @@ async def assess_data_quality(
         )
         return result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "assess data quality", e)
 
 
 @router.get("/assessment/{assessment_id}", response_model=AssessmentResponse)
@@ -218,7 +219,7 @@ async def create_quality_rule(
         )
         return rule
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise failure_answer(logger, "create quality rule", e, status_code=400)
 
 
 @router.get("/usage", response_model=UsageSummary)

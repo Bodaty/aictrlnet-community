@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
 from core.dependencies import get_current_user_safe
+from api.v1.endpoints._auth_helpers import get_safe_user_id
 from schemas.personal_agent import (
     PersonalAgentConfigResponse,
     PersonalAgentConfigUpdate,
@@ -21,6 +22,10 @@ from schemas.personal_agent import (
 )
 from services.personal_agent_service import PersonalAgentService
 from services.onboarding_service import OnboardingService
+import logging
+from core.error_refs import failure_answer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -40,7 +45,7 @@ async def get_personal_agent_config(
     Creates a default configuration if one does not exist yet.
     """
     service = PersonalAgentService(db)
-    return await service.get_or_create_config(current_user["id"])
+    return await service.get_or_create_config(get_safe_user_id(current_user))
 
 
 @router.put("/config", response_model=PersonalAgentConfigResponse)
@@ -56,7 +61,7 @@ async def update_personal_agent_config(
     will be changed.
     """
     service = PersonalAgentService(db)
-    return await service.update_config(current_user["id"], updates)
+    return await service.update_config(get_safe_user_id(current_user), updates)
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +114,7 @@ async def get_activity_feed(
     context, and learnings) ordered by creation time descending.
     """
     service = PersonalAgentService(db)
-    return await service.get_activity_feed(current_user["id"], limit=limit)
+    return await service.get_activity_feed(get_safe_user_id(current_user), limit=limit)
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +135,7 @@ async def add_personal_workflow(
     """
     service = PersonalAgentService(db)
     try:
-        return await service.add_workflow(current_user["id"], workflow_id)
+        return await service.add_workflow(get_safe_user_id(current_user), workflow_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -146,7 +151,7 @@ async def remove_personal_workflow(
     """
     service = PersonalAgentService(db)
     try:
-        return await service.remove_workflow(current_user["id"], workflow_id)
+        return await service.remove_workflow(get_safe_user_id(current_user), workflow_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -163,9 +168,9 @@ async def get_onboarding_state(
     """Get the current onboarding interview state."""
     try:
         service = OnboardingService(db)
-        return await service.get_state(current_user["id"])
+        return await service.get_state(get_safe_user_id(current_user))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to get onboarding state: {exc}")
+        raise failure_answer(logger, "get onboarding state", exc)
 
 
 @router.post("/onboarding/start")
@@ -180,9 +185,9 @@ async def start_onboarding(
     """
     try:
         service = OnboardingService(db)
-        return await service.start_or_resume(current_user["id"])
+        return await service.start_or_resume(get_safe_user_id(current_user))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to start onboarding: {exc}")
+        raise failure_answer(logger, "start onboarding", exc)
 
 
 @router.post("/onboarding/answer")
@@ -199,7 +204,7 @@ async def submit_onboarding_answer(
     try:
         service = OnboardingService(db)
         result = await service.process_answer(
-            current_user["id"],
+            get_safe_user_id(current_user),
             request.chapter,
             request.question,
             request.answer,
@@ -210,7 +215,7 @@ async def submit_onboarding_answer(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to submit answer: {exc}")
+        raise failure_answer(logger, "submit answer", exc)
 
 
 @router.post("/onboarding/skip")
@@ -223,13 +228,13 @@ async def skip_onboarding(
     try:
         service = OnboardingService(db)
         return await service.skip(
-            current_user["id"],
+            get_safe_user_id(current_user),
             skip_all=request.skip_all,
             chapter=request.chapter,
             question=request.question,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to skip: {exc}")
+        raise failure_answer(logger, "skip onboarding", exc)
 
 
 @router.post("/onboarding/reset")
@@ -240,6 +245,6 @@ async def reset_onboarding(
     """Reset the onboarding interview to start over."""
     try:
         service = OnboardingService(db)
-        return await service.reset(current_user["id"])
+        return await service.reset(get_safe_user_id(current_user))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to reset onboarding: {exc}")
+        raise failure_answer(logger, "reset onboarding", exc)

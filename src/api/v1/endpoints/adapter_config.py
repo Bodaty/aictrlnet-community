@@ -28,6 +28,7 @@ from schemas.adapter_config import (
 )
 from services.adapter_config import AdapterConfigService
 from adapters.registry import adapter_registry
+from core.error_refs import failure_answer
 
 
 logger = logging.getLogger(__name__)
@@ -186,11 +187,7 @@ async def create_adapter_config(
     except SSRFError as e:
         raise HTTPException(status_code=400, detail=f"Destination not allowed: {e}")
     except Exception as e:
-        logger.error(f"Failed to create adapter config: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to create adapter configuration: {str(e)}"
-        )
+        raise failure_answer(logger, "create adapter configuration", e)
 
 
 @router.get("/config/{config_id}", response_model=AdapterConfigWithCapabilities)

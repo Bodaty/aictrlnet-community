@@ -15,6 +15,7 @@ from models import TaskMCP, User
 from services.mcp_integration import MCPTaskIntegration
 from schemas.task import TaskCreate, TaskResponse
 import logging
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -96,11 +97,7 @@ async def route_task(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Task routing failed: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Task routing failed: {str(e)}"
-        )
+        raise failure_answer(logger, "route the task", e)
 
 
 @router.get("/mcp/{task_id}")

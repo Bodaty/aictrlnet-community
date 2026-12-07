@@ -32,6 +32,7 @@ from schemas.runtime_gateway_basic import (
 )
 from core.authz import require_tenant
 from services.runtime_audit_service import RuntimeAuditService, runtime_ids_of_tenant
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -116,11 +117,7 @@ async def register_runtime(
     try:
         return await service.register_runtime(request, current_user)
     except Exception as exc:
-        logger.error(f"Runtime registration failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Registration failed: {str(exc)}",
-        )
+        raise failure_answer(logger, "register runtime", exc)
 
 
 @router.post(
@@ -137,11 +134,7 @@ async def evaluate_action(
     try:
         return await service.audit_evaluate(request, runtime_instance=runtime)
     except Exception as exc:
-        logger.error(f"Action evaluation failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Evaluation failed: {str(exc)}",
-        )
+        raise failure_answer(logger, "evaluate action", exc)
 
 
 @router.post(
@@ -159,11 +152,7 @@ async def report_action(
     try:
         return await service.report_action(request, runtime_instance=runtime)
     except Exception as exc:
-        logger.error(f"Action report failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Report failed: {str(exc)}",
-        )
+        raise failure_answer(logger, "report action", exc)
 
 
 @router.post(
@@ -180,11 +169,7 @@ async def heartbeat(
     try:
         return await service.heartbeat(runtime, request)
     except Exception as exc:
-        logger.error(f"Heartbeat failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Heartbeat failed: {str(exc)}",
-        )
+        raise failure_answer(logger, "record the heartbeat", exc)
 
 
 @router.get(

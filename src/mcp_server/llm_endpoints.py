@@ -27,6 +27,7 @@ from schemas.mcp import (
     MCPEmbeddingRequest, MCPEmbeddingResponse, MCPEmbeddingData,
     MCPModelsResponse, MCPModelInfo
 )
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -107,8 +108,7 @@ async def handle_mcp_messages(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"MCP message handling failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "handle the MCP messages", e)
 
 
 @router.post("/embeddings", response_model=MCPEmbeddingResponse)
@@ -190,8 +190,7 @@ async def handle_mcp_embeddings(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"MCP embedding generation failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "create the embeddings", e)
 
 
 @router.get("/models", response_model=MCPModelsResponse)
@@ -252,8 +251,7 @@ async def get_mcp_models():
         )
         
     except Exception as e:
-        logger.error(f"Failed to list MCP models: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "list the models", e)
 
 
 @router.post("/tools/execute")
@@ -330,5 +328,4 @@ async def handle_mcp_tool_execution(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"MCP tool execution failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "execute the tool", e)

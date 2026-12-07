@@ -90,6 +90,7 @@ from schemas.workflow_node import (
 )
 
 from services.run_as import owner_for
+from core.error_refs import failure_answer
 
 router = APIRouter()
 
@@ -878,7 +879,7 @@ async def update_workflow(
         await db.refresh(workflow)
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to save workflow: {str(e)}")
+        raise failure_answer(logger, "save workflow", e)
 
     return WorkflowResponse.model_validate(workflow)
 
@@ -1872,5 +1873,4 @@ async def create_manual_workflow(
     except HTTPException:
         raise  # a refusal (402 at the plan's workflow limit, 403, 422) keeps its status
     except Exception as e:
-        logger.error(f"Error creating manual workflow: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise failure_answer(logger, "create manual workflow", e)

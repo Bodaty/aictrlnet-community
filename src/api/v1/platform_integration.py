@@ -48,6 +48,7 @@ from services.platform_usage_limiter import PlatformUsageLimiter
 from services.platform_monitoring_service import PlatformMonitoringService
 from services.platform_cost_optimizer import PlatformCostOptimizer, SessionTenantConflict
 from services.platform_execution_cache import PlatformExecutionCache
+from core.error_refs import failure_answer
 
 logger = logging.getLogger(__name__)
 
@@ -348,10 +349,7 @@ async def list_platform_workflows(
         )
         return workflows
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list workflows: {str(e)}"
-        )
+        raise failure_answer(logger, "list workflows", e)
 
 
 @router.get("/workflows/{platform}/{workflow_id}", response_model=PlatformWorkflowInfo)
@@ -408,10 +406,7 @@ async def get_platform_workflow(
         
         return workflow_info
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get workflow info: {str(e)}"
-        )
+        raise failure_answer(logger, "get workflow info", e)
 
 
 @router.post("/execute", response_model=PlatformExecutionResponse)
@@ -506,10 +501,7 @@ async def execute_platform_workflow(
         db_execution.completed_at = datetime.utcnow()
         await db.commit()
         
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Execution failed: {str(e)}"
-        )
+        raise failure_answer(logger, "execute platform workflow", e)
 
 
 @router.get("/executions/{execution_id}", response_model=PlatformExecutionResponse)
