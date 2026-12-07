@@ -77,13 +77,33 @@ class EventBus:
                 )
                 
                 # Process event
-                await self._dispatch_event(event["name"], event["data"])
+                self._dispatching = True
+                try:
+                    await self._dispatch_event(event["name"], event["data"])
+                finally:
+                    self._dispatching = False
                 
             except asyncio.TimeoutError:
                 continue
             except Exception as e:
                 logger.error(f"Error processing event: {e}")
     
+    async def drain(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for the events already published to reach their
+        subscribers; returns whether they all did. At shutdown, before the database closes: a run
+        a stopping worker ends publishes its failure, and the subscribers (run audit, SLA, the run
+        history socket, webhooks) write and send on it."""
+        if not self._running:
+            return self._event_queue.empty()
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not self._event_queue.empty() or getattr(self, "_dispatching", False):
+            if asyncio.get_running_loop().time() >= deadline:
+                logger.warning("Event bus: %d event(s) not delivered before shutdown",
+                               self._event_queue.qsize())
+                return False
+            await asyncio.sleep(0.02)
+        return True
+
     async def _dispatch_event(self, event_name: str, data: Any):
         """Dispatch event to all subscribers."""
         # Copy: the stored lists must not grow with every dispatch.

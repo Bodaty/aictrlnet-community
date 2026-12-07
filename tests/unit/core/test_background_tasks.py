@@ -30,10 +30,20 @@ async def test_drain_waits_for_a_task_that_finishes_and_cancels_one_that_does_no
     assert background_tasks.pending() == []
 
 
-async def test_shutdown_reports_what_is_left_running():
-    stuck = background_tasks.spawn(asyncio.Event().wait(), name="left-running")
-    try:
-        assert background_tasks.report_at_shutdown() == 1
-    finally:
-        await background_tasks.drain([stuck], timeout=0)
-    assert background_tasks.report_at_shutdown() == 0
+async def test_shutdown_stops_what_is_left_running_and_lets_it_record_its_end():
+    recorded = []
+
+    async def run():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.01)  # stands in for the run's final write
+            recorded.append("stopped")
+            raise
+
+    task = background_tasks.spawn(run(), name="left-running")
+    await asyncio.sleep(0)
+
+    assert await background_tasks.stop_at_shutdown(timeout=5) == ["left-running"]
+    assert task.cancelled() and recorded == ["stopped"]
+    assert await background_tasks.stop_at_shutdown(timeout=5) == []

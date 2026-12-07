@@ -193,6 +193,12 @@ class AICtrlNetApp:
                 start_loop_monitor()
             except Exception as e:
                 logger.warning(f"Loop monitor not started: {e}")
+            # Runs a killed worker left RUNNING end FAILED, saying they were stopped.
+            try:
+                from services.workflow_execution import end_stranded_runs
+                await end_stranded_runs()
+            except Exception as e:
+                logger.warning(f"Could not end stranded workflow runs: {type(e).__name__}")
             # Conversation jobs past their retention window (they can carry PHI).
             try:
                 from services.conversation_jobs import schedule_purge
@@ -203,6 +209,14 @@ class AICtrlNetApp:
             yield
 
             # Shutdown
+            # First, inside Cloud Run's 10 s between SIGTERM and SIGKILL: runs this worker leaves
+            # unfinished end FAILED ("stopped") instead of RUNNING, and their failed events reach
+            # their subscribers while the database is still open. At most 5 s + 2 s.
+            from core.background_tasks import stop_at_shutdown
+            from events.event_bus import event_bus as _shutdown_bus
+            await stop_at_shutdown(timeout=5)
+            await _shutdown_bus.drain(timeout=2)
+
             try:
                 # Background conversation jobs this worker was running cannot
                 # finish now: say so instead of waiting for their lease to lapse.
@@ -217,8 +231,6 @@ class AICtrlNetApp:
             except Exception as e:
                 logger.warning(f"MCP cleanup: {e}")
 
-            from core.background_tasks import report_at_shutdown
-            report_at_shutdown()
             await close_db()
             logger.info("Database connections closed")
 

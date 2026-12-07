@@ -45,15 +45,26 @@ async def drain(tasks: Iterable[asyncio.Task], timeout: float) -> List[str]:
     return [t.get_name() for t in cancelled]
 
 
-def report_at_shutdown() -> int:
-    """Log the registered tasks a stopping worker leaves unfinished; returns how many.
+async def stop_at_shutdown(timeout: float) -> List[str]:
+    """Cancel the registered tasks a stopping worker leaves unfinished, and wait up to ``timeout``
+    seconds for them to end; returns their names.
 
-    They are not cancelled here: a workflow run cut off mid-step is left as the
-    process leaves it, for the run-recovery paths that already handle a worker
-    that died. This makes the loss visible in the log.
+    Cancelling lets each one record how it ended (a workflow run ends FAILED, saying it was
+    stopped) before the database closes, instead of staying RUNNING with no process driving it. A
+    run whose worker is killed outright never gets here; the startup sweep
+    (`services.workflow_execution.end_stranded_runs`) ends those.
     """
-    left = pending()
-    if left:
-        logger.warning("Shutting down with %d background task(s) still running: %s",
-                       len(left), sorted(t.get_name() for t in left))
-    return len(left)
+    loop = asyncio.get_running_loop()
+    left = [t for t in pending() if t.get_loop() is loop]
+    if not left:
+        return []
+    names = sorted(t.get_name() for t in left)
+    logger.warning("Shutting down with %d background task(s) still running; stopping them: %s",
+                   len(left), names)
+    for task in left:
+        task.cancel()
+    _, still = await asyncio.wait(left, timeout=timeout)
+    if still:
+        logger.warning("%d background task(s) did not stop within %s s: %s",
+                       len(still), timeout, sorted(t.get_name() for t in still))
+    return names

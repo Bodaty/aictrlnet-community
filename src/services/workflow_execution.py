@@ -2,9 +2,9 @@
 
 from typing import List, Optional, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, and_, or_, func
+from sqlalchemy import select, update, and_, or_, func, text
 from sqlalchemy.orm import selectinload
-from datetime import datetime
+from datetime import datetime, timedelta
 import uuid
 import asyncio
 import logging
@@ -41,6 +41,75 @@ FINISHED_EXECUTION_STATUSES = (
     WorkflowExecutionStatus.FAILED,
     WorkflowExecutionStatus.CANCELLED,
 )
+
+
+# What a run says when it ended because it was stopped, not because a step failed: its task was
+# cancelled (the worker shut down) or its process died (found by `end_stranded_runs`).
+STOPPED_RUN_ERROR = ("The run was stopped before it finished: the server running it stopped or "
+                     "restarted. Start it again to retry.")
+
+# A RUNNING or PENDING run with no write to it or its steps for this long has no process running it.
+# Four times the longest step timeout a shipped template sets (1800 s); waits on people and jobs
+# pause the run instead (PAUSED), so they never count.
+STRANDED_RUN_AFTER_SECONDS = 2 * 3600
+
+# The states a run is in while a process is driving it.
+DRIVEN_EXECUTION_STATUSES = (WorkflowExecutionStatus.PENDING, WorkflowExecutionStatus.RUNNING)
+
+
+def stopped_status_update_statement(execution_id: uuid.UUID):
+    """End a run that was stopped, if it is still pending or running: a run someone cancelled, a
+    run that finished, and a run that paused (to wait on a person or a job) are left as they are."""
+    now = datetime.utcnow()
+    return (
+        update(WorkflowExecution)
+        .where(WorkflowExecution.id == execution_id)
+        .where(WorkflowExecution.status.in_(DRIVEN_EXECUTION_STATUSES))
+        .values(status=WorkflowExecutionStatus.FAILED, completed_at=now,
+                error_details={"error": STOPPED_RUN_ERROR})
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def end_stranded_runs(older_than_seconds: int = STRANDED_RUN_AFTER_SECONDS) -> int:
+    """At startup, end every run a process stopped driving without ending it; returns how many.
+
+    A worker that is killed outright (SIGKILL, an instance Cloud Run removes, a crash) never reaches
+    the run task's handler, so its runs stay RUNNING or PENDING. Such a run has had no write to it or
+    to its steps for longer than any step may take. A run handed to a remote agent is driven
+    elsewhere and is left alone. Reads every tenant, so it runs as admin.
+    """
+    cutoff = datetime.utcnow() - timedelta(seconds=older_than_seconds)
+    async with get_session_maker()() as db:
+        db.info["is_admin"] = True
+        ended = (await db.execute(text(
+            "UPDATE workflow_executions e SET status = 'failed', "
+            "  completed_at = (now() at time zone 'utc'), updated_at = (now() at time zone 'utc'), "
+            "  error_details = CAST(:error AS jsonb) "
+            "WHERE e.status::text IN ('pending', 'running') "
+            "  AND COALESCE(e.context->>'assigned_agent_id', '') = '' "
+            "  AND GREATEST(e.created_at, e.updated_at, e.started_at) < :cutoff "
+            "  AND NOT EXISTS (SELECT 1 FROM node_executions n WHERE n.execution_id = e.id "
+            "                  AND GREATEST(n.started_at, n.completed_at) >= :cutoff) "
+            "RETURNING e.id, COALESCE(e.metadata->>'preview', '') = 'true'"
+        ), {"error": json.dumps({"error": STOPPED_RUN_ERROR}), "cutoff": cutoff})).all()
+        await db.commit()
+    for execution_id, preview in ended:
+        await publish_stopped_run(execution_id, preview=preview)
+    if ended:
+        logger.warning("Ended %d workflow run(s) no process was driving (no activity for %d s)",
+                       len(ended), older_than_seconds)
+    return len(ended)
+
+
+async def publish_stopped_run(execution_id, *, is_dry_run: bool = False, preview: bool = False) -> None:
+    """The same `workflow.execution.failed` event an ordinary failure publishes, so its subscribers
+    (run audit, SLA monitoring, the run-history socket, outbound webhooks) learn the run ended."""
+    await event_bus.publish(
+        "workflow.execution.failed",
+        {"execution_id": str(execution_id), "error": STOPPED_RUN_ERROR,
+         "is_dry_run": is_dry_run, "preview": preview, "stopped": True},
+    )
 
 
 def final_status_update_statement(execution_id: uuid.UUID, values: Dict[str, Any]):
@@ -880,6 +949,10 @@ class WorkflowExecutionService:
             except ExecutionHandedOff as handoff:
                 logger.info(f"Workflow execution {execution_id} handed off to another driver: {handoff}")
                 return
+            except asyncio.CancelledError:
+                # Not an Exception: without this the run skips every final write and stays RUNNING.
+                await self._end_stopped_run(execution_id, tenant_id, is_dry_run=is_dry_run, preview=preview)
+                raise
             except Exception as e:
                 from nodes.content_refs import scrub_error
 
@@ -910,6 +983,25 @@ class WorkflowExecutionService:
                     }
                 )
     
+    async def _end_stopped_run(self, execution_id: uuid.UUID, tenant_id: Optional[str], *,
+                               is_dry_run: bool = False, preview: bool = False) -> None:
+        """Record that a run's task was cancelled before the run finished.
+
+        A fresh session: the run's own one may have been cut off mid-statement."""
+        try:
+            async with get_session_maker()() as db:
+                if tenant_id:
+                    from core.database import bind_session_tenant
+                    bind_session_tenant(db, tenant_id)
+                result = await db.execute(stopped_status_update_statement(execution_id))
+                await db.commit()
+            if result.rowcount:
+                logger.warning("Workflow execution %s was stopped before it finished", execution_id)
+                await publish_stopped_run(execution_id, is_dry_run=is_dry_run, preview=preview)
+        except Exception as exc:
+            logger.warning("Could not record that workflow execution %s was stopped: %s",
+                           execution_id, type(exc).__name__)
+
     async def _is_execution_cancelled(
         self, execution_id: uuid.UUID, tenant_id: Optional[str]
     ) -> bool:
