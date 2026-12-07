@@ -131,7 +131,8 @@ async def create_bridge_connection(
             metadata=request.metadata
         )
     except SSRFError as e:
-        raise HTTPException(status_code=400, detail=f"URL not allowed: {e}")
+        logger.warning("Refused a bridge url: %s", e)
+        raise HTTPException(status_code=400, detail="a url in the bridge settings is not an allowed destination") from None
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     
@@ -222,7 +223,8 @@ async def sync_bridge_connection(
         return BridgeSyncResponse(**result)
 
     except SSRFError as e:
-        raise HTTPException(status_code=400, detail=f"URL not allowed: {e}")
+        logger.warning("Refused a bridge url: %s", e)
+        raise HTTPException(status_code=400, detail="a url in the bridge settings is not an allowed destination") from None
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

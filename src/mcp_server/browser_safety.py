@@ -139,9 +139,9 @@ def validate_url(url: str) -> None:
     # Resolve to catch DNS rebinding / alias tricks
     for resolved in _resolve_host(host):
         if _is_blocked_ip(resolved):
-            raise BrowserSafetyError(
-                f"host {host} resolves to blocked address {resolved}"
-            )
+            # The address goes to the log only: the message reaches the caller.
+            logger.warning("Refused browser host %s: it resolves to blocked address %s", host, resolved)
+            raise BrowserSafetyError(f"host {host} resolves to a blocked address")
 
 
 # ---------------------------------------------------------------------------

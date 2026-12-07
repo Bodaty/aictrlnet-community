@@ -185,7 +185,8 @@ async def create_adapter_config(
         return AdapterConfigResponse(**config_dict)
 
     except SSRFError as e:
-        raise HTTPException(status_code=400, detail=f"Destination not allowed: {e}")
+        logger.warning("Refused an adapter destination: %s", e)
+        raise HTTPException(status_code=400, detail="a host or url in the settings is not an allowed destination") from None
     except Exception as e:
         raise failure_answer(logger, "create adapter configuration", e)
 
@@ -258,7 +259,8 @@ async def update_adapter_config(
             update_data=update_data
         )
     except SSRFError as e:
-        raise HTTPException(status_code=400, detail=f"Destination not allowed: {e}")
+        logger.warning("Refused an adapter destination: %s", e)
+        raise HTTPException(status_code=400, detail="a host or url in the settings is not an allowed destination") from None
 
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")

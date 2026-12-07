@@ -113,7 +113,10 @@ def _check_host(host: str, port: int, allow_listed_private: bool) -> set:
     resolved_all = _resolve(host)
     for resolved in resolved_all:
         if _never_allowed_ip(resolved) or (_is_blocked_ip(resolved) and not listed):
-            raise SSRFError(f"host {host} resolves to blocked address {resolved}")
+            # The address goes to the log only: callers see the message, and naming what an internal
+            # host resolves to would let them map the network.
+            logger.warning("Refused host %s: it resolves to blocked address %s", host, resolved)
+            raise SSRFError(f"host {host} resolves to a blocked address")
 
     return resolved_all
 
