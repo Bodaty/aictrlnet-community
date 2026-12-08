@@ -385,11 +385,7 @@ async def cancel_subscription(
         }
         
     except stripe.error.StripeError as e:
-        logger.error(f"Stripe error: {e}")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Error cancelling subscription: {str(e)}"
-        )
+        raise failure_answer(logger, "cancel the subscription", e, 400)
 
 
 @router.post("/override-limit", response_model=LimitOverrideResponse)
