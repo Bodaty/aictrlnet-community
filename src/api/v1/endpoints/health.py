@@ -104,6 +104,19 @@ async def health_workers():
     return {"pid": os.getpid(), "enabled": background_workers_enabled(), "started": started_workers()}
 
 
+@router.get("/health/billing", dependencies=[Depends(require_superuser)])
+async def health_billing():
+    """The Stripe settings card checkout lacks, by name (superuser only).
+
+    A buyer who picks a plan with no price is told only that it isn't available, with a
+    reference; this names the setting to fill in.
+    """
+    from services.stripe_service import missing_price_settings
+
+    report = missing_price_settings(get_settings())
+    return {"status": "degraded" if report["missing_settings"] else "ok", **report}
+
+
 @router.get("/edition")
 async def get_edition_info():
     """Get edition information."""

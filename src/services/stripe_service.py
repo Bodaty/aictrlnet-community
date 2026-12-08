@@ -59,6 +59,29 @@ _NOT_SELF_SERVE = (
 )
 
 
+PLAN_NOT_BUYABLE = "This plan isn't available to buy right now"
+
+
+def missing_price_settings(settings) -> Dict[str, Any]:
+    """The Stripe settings card checkout needs and lacks, by name (never a value).
+
+    A card plan with no monthly price can't be bought (``unbuyable_plans``); one with no annual
+    price sells annual at the monthly price.
+    """
+    missing, unbuyable = [], []
+    for plan in SELF_SERVE_PLANS:
+        for mapping in (PLAN_PRICE_MAP, PLAN_PRICE_MAP_ANNUAL):
+            env_var = mapping.get(plan)
+            if env_var and not getattr(settings, env_var, ""):
+                missing.append(env_var)
+                if mapping is PLAN_PRICE_MAP:
+                    unbuyable.append(plan)
+    if not getattr(settings, "STRIPE_SECRET_KEY", ""):
+        missing.insert(0, "STRIPE_SECRET_KEY")
+        unbuyable = list(SELF_SERVE_PLANS)
+    return {"missing_settings": missing, "unbuyable_plans": unbuyable}
+
+
 class CheckoutRequiredError(ValueError):
     """The user has no Stripe subscription to change; they must check out first."""
 
@@ -108,11 +131,12 @@ class StripeService:
 
         price_id = getattr(self.settings, env_var, "")
         if not price_id:
-            # Our sentence: names the setting to fill in, never its value (card 3 answers it).
-            raise InvalidRequest(
-                f"Stripe Price ID not configured for plan '{plan}'. "
-                f"Set {env_var} in your environment variables."
-            )
+            # The buyer gets a sentence and a reference; the plan and the setting to fill in go to
+            # the log under the same reference and to GET /health/billing.
+            ref = uuid.uuid4().hex[:12]
+            logger.error("Checkout refused: plan %s has no Stripe price; set %s [ref %s]",
+                         plan, env_var, ref)
+            raise InvalidRequest(f"{PLAN_NOT_BUYABLE} (ref {ref})")
         return price_id
 
     def _plan_for_price_id(self, price_id: Optional[str]) -> Optional[str]:
