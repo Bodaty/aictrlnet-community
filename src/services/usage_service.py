@@ -4,7 +4,7 @@ from typing import Optional
 from datetime import datetime, timezone
 from dateutil.relativedelta import relativedelta
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 
 from models.usage_metrics import UsageMetric, UsageLimit
 from schemas.usage_metrics import (
@@ -12,30 +12,38 @@ from schemas.usage_metrics import (
 )
 
 
+def _current_period():
+    now = datetime.now(timezone.utc)
+    period_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return period_start, period_start + relativedelta(months=1) - relativedelta(seconds=1)
+
+
 class UsageService:
     """Service for tracking basic usage in Community edition."""
     
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def _lock_period(self, tenant_id: str, period_start: datetime) -> None:
+        # Nothing unique keys a tenant's month, so creating its row is serialised per tenant and month:
+        # two first requests of a month would otherwise each add one.
+        await self.db.execute(select(func.pg_advisory_xact_lock(
+            func.hashtext(f"basic_usage_metrics:{tenant_id}:{period_start.isoformat()}"))))
     
     async def get_current_usage(self, tenant_id: str = "community") -> UsageMetricResponse:
         """Get current usage metrics."""
-        # Get current month's metrics
-        now = datetime.now(timezone.utc)
-        period_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        
-        result = await self.db.execute(
-            select(UsageMetric).where(
-                UsageMetric.tenant_id == tenant_id,
-                UsageMetric.period_start == period_start
-            )
+        period_start, period_end = _current_period()
+        query = select(UsageMetric).where(
+            UsageMetric.tenant_id == tenant_id,
+            UsageMetric.period_start == period_start
         )
-        
-        metric = result.scalar_one_or_none()
+        metric = (await self.db.execute(query)).scalar_one_or_none()
+        if not metric:
+            await self._lock_period(tenant_id, period_start)
+            metric = (await self.db.execute(query)).scalar_one_or_none()
         
         if not metric:
             # Create new metric for this period
-            period_end = period_start + relativedelta(months=1) - relativedelta(seconds=1)
             metric = UsageMetric(
                 tenant_id=tenant_id,
                 period_start=period_start,
@@ -105,27 +113,20 @@ class UsageService:
         )
     
     async def increment_api_calls(self, tenant_id: str = "community", count: int = 1) -> None:
-        """Increment API call counter."""
-        current = await self.get_current_usage(tenant_id)
-        
-        await self.db.execute(
-            select(UsageMetric).where(
-                UsageMetric.tenant_id == tenant_id,
-                UsageMetric.period_start == current.period_start
-            ).with_for_update()
+        """Add ``count`` to the tenant's API calls this month, in one UPDATE (no row read or held)."""
+        period_start, period_end = _current_period()
+        bump = update(UsageMetric).where(
+            UsageMetric.tenant_id == tenant_id,
+            UsageMetric.period_start == period_start
+        ).values(
+            api_calls_month=func.coalesce(UsageMetric.api_calls_month, 0) + count,
+            last_updated=func.now()
         )
-        
-        result = await self.db.execute(
-            select(UsageMetric).where(
-                UsageMetric.tenant_id == tenant_id,
-                UsageMetric.period_start == current.period_start
-            )
-        )
-        
-        metric = result.scalar_one()
-        metric.api_calls_month += count
-        metric.last_updated = datetime.now(timezone.utc)
-        
+        if (await self.db.execute(bump)).rowcount == 0:
+            await self._lock_period(tenant_id, period_start)
+            if (await self.db.execute(bump)).rowcount == 0:
+                self.db.add(UsageMetric(tenant_id=tenant_id, period_start=period_start,
+                                        period_end=period_end, api_calls_month=count))
         await self.db.commit()
     
     async def update_counts(

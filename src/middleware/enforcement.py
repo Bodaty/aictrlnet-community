@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IllegalStateChangeError
 
-from core.database import get_db, get_session_maker
+from core.database import bind_session_tenant, get_db, get_session_maker
 from core.enforcement_simple import (
     LicenseEnforcer, LimitType, LimitExceededException,
     Edition, get_feature_upgrade_info,
@@ -288,6 +288,28 @@ class EnforcementMiddleware(BaseHTTPMiddleware):
 
         except Exception as e:
             logger.error(f"Failed to track usage: {e}")
+
+        await self._count_api_call(request)
+
+    async def _count_api_call(self, request: Request):
+        """Add the request to its tenant's monthly API calls, which the edition limit reads.
+
+        Only a tenant a token named (TenantMiddleware's ``jwt`` source). Without one, the tenant above
+        falls back to default-tenant, and an unattributed request would be charged to it.
+        """
+        if getattr(request.state, "tenant_override_source", None) != "jwt":
+            return
+        tenant_id = getattr(request.state, "tenant_id", None)
+        if not tenant_id:
+            return
+        try:
+            from services.usage_service import UsageService
+
+            async with get_session_maker()() as db:
+                bind_session_tenant(db, tenant_id)
+                await UsageService(db).increment_api_calls(tenant_id)
+        except Exception as e:
+            logger.error(f"Failed to count the API call: {e}")
     
     async def _add_usage_headers(self, response: Response, tenant_id: str):
         """Add usage information headers to response."""

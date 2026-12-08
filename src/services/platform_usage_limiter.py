@@ -106,7 +106,7 @@ class PlatformUsageLimiter:
                 }
             
             # Check if platform integrations are allowed in edition
-            if usage_status.edition == "community":
+            if usage_status.limits.edition == "community":
                 # Community edition has limited platform integration features
                 return {
                     "allowed": True,
