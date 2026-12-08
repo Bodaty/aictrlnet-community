@@ -85,7 +85,11 @@ def test_stop_on_a_new_loop_lets_go_of_a_processor_whose_loop_has_closed():
     old = asyncio.new_event_loop()
     old.run_until_complete(bus.start())
     old_task = bus._task
-    old.close()  # the loop ends with its processor still pending, as a test's loop did
+    # The loop ends with its processor still pending, as a test's loop did. That processor and
+    # its Queue.get child can only be destroyed at garbage collection, so the two "Task was
+    # destroyed but it is pending!" lines at the end of the unit run are this test's condition,
+    # not a leak.
+    old.close()
 
     new = asyncio.new_event_loop()
     try:
