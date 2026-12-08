@@ -108,11 +108,12 @@ class PerformanceMetrics(BaseModel):
     success_rate: float
     error_rate: float
     avg_execution_time_ms: float
-    p95_execution_time_ms: float
-    p99_execution_time_ms: float
-    throughput_per_minute: float
-    resource_efficiency: float
-    uptime_percentage: float
+    # Nothing records these yet: None means not measured, never a made-up number.
+    p95_execution_time_ms: Optional[float] = None
+    p99_execution_time_ms: Optional[float] = None
+    throughput_per_minute: Optional[float] = None
+    resource_efficiency: Optional[float] = None
+    uptime_percentage: Optional[float] = None
 
 
 # Usage schemas
@@ -124,8 +125,8 @@ class UsageMetrics(BaseModel):
     tasks_count: int
     storage_gb: float
     api_calls_count: int
-    compute_hours: float
-    bandwidth_gb: float
+    compute_hours: Optional[float] = None  # not measured yet
+    bandwidth_gb: Optional[float] = None  # not measured yet
     period_start: datetime
     period_end: datetime
 
