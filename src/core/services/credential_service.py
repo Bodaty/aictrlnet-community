@@ -18,6 +18,7 @@ from core.crypto import SecretCipher, derive_fernet_key
 from core.database import get_db
 from models.platform_integration import PlatformCredential
 from core.exceptions import CredentialNotFoundError, CredentialDecryptionError
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,8 @@ class FileCredentialBackend(CredentialBackend):
                     decrypted = self.cipher.decrypt(encrypted_data)
                     return json.loads(decrypted)
         except Exception as e:
-            raise CredentialDecryptionError(f"Failed to load credentials: {str(e)}")
+            ref = log_failure(logger, "load credentials", e)
+            raise CredentialDecryptionError(f"Failed to load credentials (ref {ref})") from None
         return {}
     
     def _save_data(self, data: Dict[str, Any]):
@@ -122,7 +124,8 @@ class FileCredentialBackend(CredentialBackend):
             with open(self.file_path, 'wb') as f:
                 f.write(encrypted)
         except Exception as e:
-            raise CredentialDecryptionError(f"Failed to save credentials: {str(e)}")
+            ref = log_failure(logger, "save credentials", e)
+            raise CredentialDecryptionError(f"Failed to save credentials (ref {ref})") from None
     
     async def get_credentials(self, platform: str, credential_id: str) -> Dict[str, Any]:
         """Get credentials from encrypted file"""
@@ -275,7 +278,8 @@ class VaultCredentialBackend(CredentialBackend):
         except CredentialNotFoundError:
             raise
         except Exception as e:
-            raise CredentialNotFoundError(f"Vault connection error: {str(e)}")
+            ref = log_failure(logger, "read credentials from Vault", e)
+            raise CredentialNotFoundError(f"Vault connection error (ref {ref})") from None
 
     async def store_credentials(self, platform: str, credential_id: str, credentials: Dict[str, Any]) -> bool:
         import httpx

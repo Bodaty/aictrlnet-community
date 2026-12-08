@@ -39,6 +39,7 @@ from schemas.workflow_templates import (
     CustomizationLevel
 )
 from core.exceptions import NotFoundError, ForbiddenError, ValidationError
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -1206,7 +1207,8 @@ class WorkflowTemplateService:
                 response.raise_for_status()
                 content = response.text
             except Exception as e:
-                raise ValidationError(f"Failed to fetch template: {str(e)}")
+                ref = log_failure(logger, "fetch template", e, logging.WARNING)
+                raise ValidationError(f"Failed to fetch template (ref {ref})") from None
         
         # Parse based on format
         try:
@@ -1218,8 +1220,11 @@ class WorkflowTemplateService:
                 data = self._parse_bpmn(content)
             else:
                 raise ValidationError(f"Unsupported format: {format}")
+        except ValidationError:
+            raise
         except Exception as e:
-            raise ValidationError(f"Failed to parse template: {str(e)}")
+            ref = log_failure(logger, "parse template", e, logging.WARNING)
+            raise ValidationError(f"Failed to parse template (ref {ref})") from None
         
         # Convert to internal format
         template_data = {

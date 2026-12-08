@@ -128,8 +128,8 @@ class MCPServerAdapter:
             else:
                 raise ValueError(f"Unsupported MCP API type: {api_type}")
         except Exception as e:
-            log_failure(logger, "process task", e)
-            raise AdapterError(f"Task processing failed: {str(e)}")
+            ref = log_failure(logger, "process task", e)
+            raise AdapterError(f"Task processing failed (ref {ref})") from None
     
     async def _handle_message_completion(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Handle message/completion requests"""

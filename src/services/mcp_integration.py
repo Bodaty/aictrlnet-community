@@ -15,6 +15,7 @@ import logging
 
 from adapters.mcp.factory import create_mcp_dispatcher
 from core.exceptions import InternalServerError
+from core.error_refs import log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -154,5 +155,5 @@ class MCPTaskIntegration:
             }
             
         except Exception as e:
-            logger.error(f"Failed to list MCP capabilities: {str(e)}")
-            raise InternalServerError(f"Failed to list capabilities: {str(e)}")
+            ref = log_failure(logger, "list MCP capabilities", e)
+            raise InternalServerError(f"Failed to list capabilities (ref {ref})") from None
