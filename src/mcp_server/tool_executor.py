@@ -3330,8 +3330,9 @@ async def _handle_configure_agent_identity(
             entry = PromptAuditLog(
                 tenant_id=str(tenant_id),
                 user_id=str(user_id),
-                change_type="agent_identity",
-                target=str(agent_id),
+                change_type="update",
+                target="agent_identity",
+                target_id=str(agent_id),
                 old_value={
                     "identity": old_identity,
                     "behavioral_rules": old_rules,
@@ -3342,7 +3343,6 @@ async def _handle_configure_agent_identity(
                     "behavioral_rules": dict(agent.behavioral_rules or {}),
                     "proactive_triggers": dict(agent.proactive_triggers or {}),
                 },
-                created_at=_dt.utcnow(),
             )
             db.add(entry)
             await db.commit()

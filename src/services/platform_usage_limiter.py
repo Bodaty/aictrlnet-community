@@ -10,6 +10,7 @@ from schemas.platform_integration import PlatformType, ExecutionStatus
 from services.cloud_detection import cloud_detector
 from services.platform_cloud_config import platform_cloud_config
 from services.usage_service import UsageService
+from core.tenant_context import writer_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +91,9 @@ class PlatformUsageLimiter:
     async def _check_edition_limits(self, user_id: str) -> Dict[str, Any]:
         """Check AICtrlNet edition-based limits"""
         try:
-            # Get user's edition limits
-            usage_status = await self.usage_service.get_usage_status(user_id)
+            # The tenant's usage, which is what the edition limit counts. Keyed by the user id, the row
+            # never counted anything, and under row-level security its insert is refused.
+            usage_status = await self.usage_service.get_usage_status(writer_tenant(self.db))
             
             # Check API calls limit
             if usage_status.current_usage.api_calls_month >= usage_status.limits.max_api_calls_month:
