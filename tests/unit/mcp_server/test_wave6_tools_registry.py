@@ -3,6 +3,7 @@ compliance, federated knowledge, cross-tenant, fleet, license."""
 
 import pytest
 
+from core.mcp_access import MCPCaller
 from mcp_server import tool_executor, tools
 from mcp_server.plan_gate import TOOL_MIN_PLAN
 from mcp_server.scopes import ALL_SCOPES
@@ -155,7 +156,12 @@ async def test_wave6_handlers_degrade_gracefully_when_enterprise_absent():
         handler = tool_executor.TOOL_HANDLERS[name]
         args = fallback_args.get(name, {})
         try:
-            result = await handler(args, db, "user-1")
+            if name in tool_executor._CALLER_AWARE_TOOLS:
+                # As execute_tool: a caller-aware tool gets the principal, here the operator.
+                result = await handler(args, db, "user-1",
+                                       caller=MCPCaller(user_id="user-1", is_superuser=True))
+            else:
+                result = await handler(args, db, "user-1")
         except Exception as e:
             # The only acceptable "failure" is handled via _enterprise_pending.
             # If a handler raises, flag it.

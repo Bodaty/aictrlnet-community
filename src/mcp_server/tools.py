@@ -2622,7 +2622,7 @@ ENTERPRISE_TOOLS = [
         "description": (
             "Return cross-tenant comparison insights — workflow metrics, "
             "permission summaries, shared-resource usage. Fleet-wide "
-            "governance view."
+            "governance view, for the platform operator (a superuser) only."
         ),
         "inputSchema": {
             "type": "object",

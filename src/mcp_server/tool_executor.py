@@ -4334,8 +4334,13 @@ async def _handle_federated_knowledge_query(
     }
 
 async def _handle_get_cross_tenant_insights(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
+    # Each group's metrics hold every member tenant's governance data, read past row-level
+    # security, so only the platform operator gets them, as on the REST route.
+    if not _principal(caller, user_id).is_superuser:
+        raise ToolExecutionError("Cross-tenant insights are for the platform operator only")
     _ensure_enterprise_sys_path()
     try:
         from sqlalchemy import select
@@ -4510,6 +4515,7 @@ _CALLER_AWARE_TOOLS = frozenset({
     "register_federated_peer",
     "list_federated_peers",
     "discover_federated_capabilities",
+    "get_cross_tenant_insights",
 })
 
 
