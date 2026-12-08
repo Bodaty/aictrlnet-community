@@ -35,6 +35,9 @@ from core import background_tasks
 
 logger = logging.getLogger(__name__)
 
+# What a client is told when a turn raised; the reference finds the error in the log.
+TURN_FAILED = "The assistant couldn't answer this message"
+
 _WINDOW_S = 15 * 60
 
 
@@ -274,6 +277,14 @@ class TurnTrace:
         data.update(extra)
         self._finish("complete", status, total_ms, exhausted)
         return data
+
+    def failure_data(self, log: logging.Logger, error: BaseException, **extra: Any) -> Dict[str, Any]:
+        """error_data for a turn that raised: the client gets our sentence and a reference, the log
+        gets the error's type and the same reference, never its text."""
+        from core.error_refs import log_failure
+
+        ref = log_failure(log, f"Conversation turn {self.turn_id}", error)
+        return self.error_data(f"{TURN_FAILED} (ref {ref})", code="turn_failed", ref=ref, **extra)
 
     def error_data(self, message: str, **extra: Any) -> Dict[str, Any]:
         total_ms = self.elapsed_ms()

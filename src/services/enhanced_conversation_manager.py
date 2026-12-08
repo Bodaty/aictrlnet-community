@@ -2297,14 +2297,14 @@ Response (just the sentence, no quotes):"""
         except Exception as e:
             logger.exception(f"[v5] turn {trace.turn_id} failed outside the turn handler: {e}")
             if not stream:
-                trace.error_data(str(e))
+                trace.error_data(type(e).__name__)
                 raise
             if not trace.finished:
                 if trace.response_sent:
                     trace.degrade("post_response_failure")
                     yield {"event": "complete", "data": trace.complete_data("degraded")}
                 else:
-                    yield {"event": "error", "data": trace.error_data(str(e))}
+                    yield {"event": "error", "data": trace.failure_data(logger, e)}
         finally:
             trace.abandon_if_unfinished()
 
@@ -2617,7 +2617,7 @@ Response (just the sentence, no quotes):"""
         # Step 5: LLM generation with full context - LLM DECIDES what to do
         # =====================================================================
         if not self._enhanced_llm_service:
-            yield {"event": "error", "data": trace.error_data("LLM service unavailable")}
+            yield {"event": "error", "data": trace.error_data("LLM service unavailable", code="llm_unavailable")}
             return
 
         # Build structured messages for LLM (proper role separation instead of flat text)
@@ -2682,7 +2682,7 @@ Response (just the sentence, no quotes):"""
                 llm_response = LLMToolResponse(text=accumulated_text)
 
             if not llm_response:
-                yield {"event": "error", "data": trace.error_data("LLM returned no response")}
+                yield {"event": "error", "data": trace.error_data("LLM returned no response", code="no_llm_response")}
                 return
 
             # =====================================================================
@@ -3019,7 +3019,7 @@ Response (just the sentence, no quotes):"""
                 trace.degrade("post_response_failure")
                 yield {"event": "complete", "data": trace.complete_data("degraded")}
             else:
-                yield {"event": "error", "data": trace.error_data(str(e))}
+                yield {"event": "error", "data": trace.failure_data(logger, e)}
         finally:
             if claimed is not None:
                 await confirmation_gate.clear(session.id, only_id=claimed["id"])
