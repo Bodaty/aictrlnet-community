@@ -2,7 +2,7 @@
 
 from typing import Optional, List, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, validator
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +126,8 @@ class PersonalAgentAskRequest(BaseModel):
 
 class PersonalAgentAskResponse(BaseModel):
     """Response schema for a personal agent answer."""
+    model_config = ConfigDict(protected_namespaces=())
+
     message: str
     response: str
     model_used: str = "llama3.2:1b"

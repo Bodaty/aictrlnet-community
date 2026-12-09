@@ -108,6 +108,8 @@ class BasicAgentExecuteRequest(BaseModel):
 
 class BasicAgentExecuteResponse(BaseModel):
     """Response schema for agent execution."""
+    model_config = ConfigDict(protected_namespaces=())
+
     agent_id: UUID
     execution_id: str
     response: str
