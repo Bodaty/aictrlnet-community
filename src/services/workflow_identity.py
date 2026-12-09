@@ -274,6 +274,24 @@ async def actor_is_admin(db: Any, user_id: Optional[str]) -> bool:
     return bool(row and row[0] and row[1])
 
 
+async def actor_administers_tenant(db: Any, user_id: Optional[str]) -> bool:
+    """Who may administer a tenant's solutions: anyone ``actor_is_admin`` accepts, or an
+    administrator of the tenant bound to the session (``core.iam_access``: on Enterprise, a
+    ``tenant_users`` admin). As there, the tenant is the one explicitly bound, else set for
+    the request; with neither, nobody, and nobody but a superuser administers the shared
+    default tenant. The protected workflow identity stays with ``actor_is_admin``."""
+    if await actor_is_admin(db, user_id):
+        return True
+    if not user_id:
+        return False
+    from core.iam_access import _is_tenant_admin
+    from core.tenant_context import _current_tenant_id
+
+    info = getattr(db, "info", None) or {}
+    tenant_id = info.get("tenant_id") or _current_tenant_id.get()
+    return await _is_tenant_admin(db, str(user_id), str(tenant_id) if tenant_id else None)
+
+
 def definition_dict(definition: Any) -> Dict[str, Any]:
     if hasattr(definition, "model_dump"):
         return definition.model_dump()
