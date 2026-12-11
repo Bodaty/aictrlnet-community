@@ -15,6 +15,7 @@ from .implementations.decision_node import DecisionNode
 from .state_manager import NodeStateManager, state_manager as default_state_manager
 from .error_handler import NodeErrorHandler, node_error_handler as default_error_handler
 from .content_refs import scrub_error
+from core.phi_egress import PHI_REFUSAL_STORED, is_phi_refusal, record_phi_refusal
 from .preview import PreviewStop
 from events.event_bus import event_bus
 
@@ -184,8 +185,11 @@ class NodeExecutor:
                 e, workflow_instance
             )
             
+            await record_phi_refusal(e, tenant_id=None, user_id=workflow_instance.user_id,
+                                     where=f"workflow:{workflow_instance.id}")
+            failure_text = PHI_REFUSAL_STORED if is_phi_refusal(e) else str(e)
             workflow_instance.status = "failed"
-            workflow_instance.status_message = str(e)
+            workflow_instance.status_message = failure_text
             workflow_instance.completed_at = datetime.utcnow()
             workflow_instance.duration_ms = (time.time() - start_time) * 1000
             
@@ -193,7 +197,7 @@ class NodeExecutor:
                 "workflow.failed",
                 {
                     "workflow_id": workflow_instance.id,
-                    "error": str(e)
+                    "error": failure_text
                 },
                 source_id=workflow_instance.id,
                 source_type="workflow"
@@ -456,6 +460,10 @@ class NodeExecutor:
 
             except Exception as e:
                 # Handle unexpected errors
+                await record_phi_refusal(
+                    e, tenant_id=(node_instance.context or {}).get("tenant_id"),
+                    user_id=(node_instance.context or {}).get("user_id"), where=f"node:{node_instance.id}",
+                )
                 error_text = scrub_error(
                     str(e), bool((node_instance.context or {}).get("workflow_phi")), type(e).__name__
                 )

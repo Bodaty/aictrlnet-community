@@ -10,6 +10,7 @@ import time
 from .models import NodeConfig, NodeStatus, NodeInstance, NodeExecutionResult
 from .capacity import run_with_deadline
 from .content_refs import scrub_error
+from core.phi_egress import record_phi_refusal
 from .preview import PreviewStop, RUN, SIMULATE, get_preview_policy
 
 
@@ -220,6 +221,10 @@ class BaseNode(ABC):
             except Exception as e:
                 # In a phi workflow the message may quote document content.
                 workflow_phi = bool((instance.context or {}).get("workflow_phi"))
+                await record_phi_refusal(
+                    e, tenant_id=(instance.context or {}).get("tenant_id"),
+                    user_id=(instance.context or {}).get("user_id"), where=f"node:{self.config.id}",
+                )
                 return await self._handle_error(
                     instance, scrub_error(str(e), workflow_phi, type(e).__name__), start_time
                 )

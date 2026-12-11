@@ -87,6 +87,74 @@ class PHIEgressRefused(RuntimeError):
     """A model call would send PHI to a provider not allowed to receive it."""
 
 
+# What a practice user is told (Bobby, 11 Dec 2026): the refused host, provider and allowlist
+# setting go only to platform superusers and the audit log.
+PHI_REFUSAL_PUBLIC = (
+    "Blocked by your practice's patient-data protections. Contact your administrator."
+)
+# What a run stores. The marker stays so the loop and parallel nodes still recognise a refusal.
+PHI_REFUSAL_STORED = f"{PHI_REFUSAL_MARKER} {PHI_REFUSAL_PUBLIC}"
+
+_audit_logger = logging.getLogger("aictrlnet.audit.phi_egress")
+
+
+def is_phi_refusal(error) -> bool:
+    return isinstance(error, PHIEgressRefused) or PHI_REFUSAL_MARKER in str(error or "")
+
+
+def phi_refusal_answer(error, current_user) -> str:
+    """The refusal as a caller may read it: the detail for a platform superuser, else fixed text."""
+    from core.authz import is_superuser
+
+    return str(error) if current_user is not None and is_superuser(current_user) else PHI_REFUSAL_PUBLIC
+
+
+async def record_phi_refusal(error, *, tenant_id, user_id=None, where: str) -> None:
+    """Write a refusal's detail to the audit log, once per exception; a no-op for anything else.
+
+    Every refusal message is built from configuration (provider names, configured endpoints,
+    allowlist settings, the FHIR host), never from a prompt or a request body, so the detail is
+    safe to keep. Never raises: a refusal is reported to its caller whatever happens here."""
+    if not is_phi_refusal(error) or getattr(error, "_phi_refusal_recorded", False):
+        return
+    if str(error).strip() == PHI_REFUSAL_STORED:
+        return  # re-raised from a stored result: the detail was recorded where it was stored
+    try:
+        error._phi_refusal_recorded = True
+    except AttributeError:
+        pass
+    # Only our own refusal's text is known to be built from configuration. Anything else carrying
+    # the marker may hold more (a wrapped message, a step's content), so only its type is kept.
+    detail = (str(error)[:1000] if isinstance(error, PHIEgressRefused)
+              else f"{PHI_REFUSAL_MARKER} {type(error).__name__} carrying a refusal (detail not kept)")
+    if not tenant_id:
+        from core.tenant_context import get_current_tenant_id
+
+        tenant_id = get_current_tenant_id()
+    _audit_logger.warning("PHI egress refused at %s for tenant %s: %s", where, tenant_id, detail)
+    if not tenant_id:
+        return
+    try:
+        from core.database import bind_session_tenant, get_session_maker
+        from aictrlnet_business.models.ai_governance_complete import AIAuditLog
+    except ImportError:
+        return  # Community alone has no audit table; the log line above is the record
+    try:
+        async with get_session_maker()() as db:
+            bind_session_tenant(db, str(tenant_id))
+            db.add(AIAuditLog(
+                tenant_id=str(tenant_id),
+                action="phi_egress_refused",
+                user_id=str(user_id) if user_id else None,
+                status="refused",
+                error_message=detail,
+                details={"where": where},
+            ))
+            await db.commit()
+    except Exception as e:  # noqa: BLE001 - the audit row must never mask the refusal
+        logger.warning("PHI refusal audit row not written for tenant %s (%s)", tenant_id, type(e).__name__)
+
+
 def normalize_provider(name: Optional[str]) -> Optional[str]:
     if not name:
         return name

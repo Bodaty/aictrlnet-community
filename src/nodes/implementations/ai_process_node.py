@@ -25,7 +25,9 @@ from llm.org_keys import OrgKeyCallFailed
 from core.phi_egress import (
     ALLOWLIST_SETTING,
     PHI_REFUSAL_MARKER,
+    PHI_REFUSAL_STORED,
     PHIEgressRefused,
+    is_phi_refusal,
     phi_allowed_providers,
     phi_mode_on,
 )
@@ -450,9 +452,11 @@ class AIProcessNode(BaseNode):
             # failed call is metered and audited like one that answered.
             error = f"{type(exc).__name__}: {exc}"[:1000]
             spend = await self._record_ai_spend(tenant_id) or 0.0
+            # The cost row is read by the practice; a refusal's detail stays in the audit row.
             await self._record_ai_usage(
                 adapter_id=adapter_id, ai_task=ai_task, output_data={}, context=context,
-                tenant_id=tenant_id, cost_usd=spend, status="error", error=error)
+                tenant_id=tenant_id, cost_usd=spend, status="error",
+                error=PHI_REFUSAL_STORED if is_phi_refusal(exc) else error)
             await self._audit_llm_call(
                 adapter_id=adapter_id, ai_task=ai_task, output_data={}, context=context,
                 tenant_id=tenant_id, response_time_s=time.monotonic() - _llm_started_at,

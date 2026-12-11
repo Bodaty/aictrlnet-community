@@ -639,6 +639,7 @@ class WorkflowExecutionService:
             preview = False
             prior_metadata = {}
             workflow_phi = False
+            user_id = None
             try:
                 # Scope this session to the execution's tenant for RLS. Must
                 # happen before any table query below — otherwise the
@@ -978,8 +979,10 @@ class WorkflowExecutionService:
                 await self._end_stopped_run(execution_id, tenant_id, is_dry_run=is_dry_run, preview=preview)
                 raise
             except Exception as e:
+                from core.phi_egress import record_phi_refusal
                 from nodes.content_refs import scrub_error
 
+                await record_phi_refusal(e, tenant_id=tenant_id, user_id=user_id, where=f"execution:{execution_id}")
                 error_text = scrub_error(str(e), workflow_phi, type(e).__name__)
                 if execution:
                     await db.rollback()

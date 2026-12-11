@@ -108,7 +108,12 @@ async def write_output(output_sink: Any, tenant_id: Optional[str], context: dict
 
 def scrub_error(msg: str, workflow_phi: bool, exc_type: str = "Error") -> str:
     """An error text safe to store: in a `phi: true` workflow any message may
-    quote document content, so only the exception type is kept."""
+    quote document content, so only the exception type is kept. A PHI-egress refusal is stored
+    as fixed text with its marker: its detail goes to the audit log (record_phi_refusal)."""
+    from core.phi_egress import PHI_REFUSAL_MARKER, PHI_REFUSAL_STORED
+
+    if PHI_REFUSAL_MARKER in (msg or ""):
+        return PHI_REFUSAL_STORED
     if workflow_phi:
         return f"<redacted: {exc_type}>"
     return msg
