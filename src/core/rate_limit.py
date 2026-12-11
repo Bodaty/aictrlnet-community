@@ -64,15 +64,11 @@ def client_ip(request: Optional[Request]) -> str:
     return entries[-hops] if len(entries) >= hops else peer
 
 
-async def check_rate_limit(
-    bucket: str,
-    identifier: str,
-    limit: int,
-    window_seconds: int,
-) -> bool:
-    """Return True if the request is within the limit, False if it exceeds it.
+async def count_in_window(bucket: str, identifier: str, window_seconds: int) -> int:
+    """Count this request in the (bucket, identifier) window and return the new count.
 
-    Falls back to a per-process window when the Redis store is unavailable.
+    One atomic INCR, so concurrent requests can't pass a limit together. Falls back to
+    a per-process window when the Redis store is unavailable.
     """
     if not identifier:
         identifier = "unknown"
@@ -87,7 +83,20 @@ async def check_rate_limit(
     if count == 0:
         # Store down (incr_with_ttl returned its sentinel or raised).
         count = _memory_incr(key, window_seconds)
-    return count <= limit
+    return count
+
+
+async def check_rate_limit(
+    bucket: str,
+    identifier: str,
+    limit: int,
+    window_seconds: int,
+) -> bool:
+    """Return True if the request is within the limit, False if it exceeds it.
+
+    Falls back to a per-process window when the Redis store is unavailable.
+    """
+    return await count_in_window(bucket, identifier, window_seconds) <= limit
 
 
 async def enforce_rate_limit(
