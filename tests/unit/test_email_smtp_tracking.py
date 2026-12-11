@@ -103,3 +103,32 @@ async def test_sender_name_and_reply_to_go_on_the_message(monkeypatch):
                       reply_to="support@example.com")
     assert email.utils.parseaddr(msg["From"]) == ("Example Support", "support@example.com")
     assert msg["Reply-To"] == "support@example.com"
+
+
+# -- list_unsubscribe: RFC 2369 / RFC 8058 one-click headers ------------------------------------------------------
+
+UNSUB = "https://leads.example.test/unsubscribe?t=instant-1.abc"
+
+
+@pytest.mark.asyncio
+async def test_list_unsubscribe_adds_both_headers_over_smtp(monkeypatch):
+    msg = await _send(monkeypatch, list_unsubscribe=UNSUB)
+    assert msg["List-Unsubscribe"] == f"<{UNSUB}>"
+    assert msg["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+
+
+@pytest.mark.asyncio
+async def test_no_unsubscribe_headers_unless_asked(monkeypatch):
+    msg = await _send(monkeypatch)
+    assert msg["List-Unsubscribe"] is None and msg["List-Unsubscribe-Post"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["http://leads.example.test/u", "mailto:x@example.com", "https://a/b>\r\nBcc: x@y",
+                                 "https://a/<b>", 5])
+async def test_a_bad_unsubscribe_link_refuses_the_send(monkeypatch, bad):
+    sent = _capture(monkeypatch)
+    r = await _smtp_adapter().execute(AdapterRequest(
+        capability="send_email", parameters={"to": "person@example.org", "subject": "s", "body": "b",
+                                             "list_unsubscribe": bad}))
+    assert r.status == "error" and "msg" not in sent

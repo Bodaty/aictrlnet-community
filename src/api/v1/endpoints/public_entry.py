@@ -11,6 +11,11 @@ answer in the plain shapes the page shows:
 - ``GET /public/result/{token}`` -> ``{status, result?}``; 404
   ``{"error": "expired_or_unknown"}`` for an unknown or purged token.
 - ``POST /public/result/{token}/feedback`` -> 204; 404 as above.
+- ``GET /public/{slug}/go/{option}`` -> 302 to the URL the entry declares for ``option``, after
+  counting the click (G172); 404 ``{"error": "unknown_entry"}`` for an unknown entry or option.
+
+An entry that declares ``inputs`` (G172) takes those fields on submit instead of ``text`` and ``image``;
+a bad or missing one is 400 ``{"error": "bad_input", "field": name}``.
 
 The result and feedback routes are limited per client address (an IPv6 address counts
 as its /64): 429 ``{"error": "rate_limited"}`` past the limit. A polling page keeps
@@ -21,7 +26,7 @@ import logging
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from core.captcha import verify_turnstile
@@ -49,6 +54,7 @@ _RATE_LIMITED = {"error": "rate_limited"}
 # The page polls every 2 s (30 a minute per tab): room for several people behind one address.
 RESULT_LIMIT_PER_MINUTE = 240
 FEEDBACK_LIMIT_PER_MINUTE = 20
+GO_LIMIT_PER_MINUTE = 60
 
 
 async def _over_limit(bucket: str, request: Request, limit: int) -> bool:
@@ -99,18 +105,24 @@ async def submit_public(slug: str, request: Request):
     # Multipart only: Starlette enforces the field and file caps on multipart bodies.
     if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
         return JSONResponse(status_code=400, content={"error": "bad_form"})
+    declared = [f["name"] for f in entry.inputs]
     try:
-        form = await request.form(max_files=1, max_fields=5)
+        form = await request.form(max_files=0 if declared else 1, max_fields=len(declared) + 3 if declared else 5)
     except Exception:
         return JSONResponse(status_code=400, content={"error": "bad_form"})
+    fields = None
+    uploaded = None
     try:
-        text = _field(form, "text")
+        text = "" if declared else _field(form, "text")
         share_opt_in = _field(form, "share_opt_in").strip().lower() in ("true", "1", "on", "yes")
         turnstile_token = _field(form, "turnstile_token")
         src = _field(form, "src")[:_MAX_SRC_FIELD_CHARS + 1]
         try:
-            uploaded = await _read_image(form.get("image"), entry.max_image_bytes)
-            public_entry.validate_submission(entry, "web", text, uploaded)
+            if declared:
+                fields = public_entry.validate_inputs(entry, {n: _field(form, n) for n in declared})
+            else:
+                uploaded = await _read_image(form.get("image"), entry.max_image_bytes)
+                public_entry.validate_submission(entry, "web", text, uploaded)
         except UnknownEntry:
             return JSONResponse(status_code=404, content=_UNKNOWN_ENTRY)
         except PublicInputRejected as e:
@@ -119,13 +131,13 @@ async def submit_public(slug: str, request: Request):
         await form.close()
 
     ip = client_ip(request)
-    if not await verify_turnstile(turnstile_token, ip):
+    if not await verify_turnstile(turnstile_token, ip, expected_action=entry.captcha_action):
         return JSONResponse(status_code=403, content={"error": "captcha_failed"})
 
     try:
         result = await public_entry.submit(
             slug, channel="web", text=text, image=uploaded, sender_key=public_entry.sender_network(ip),
-            share_opt_in=share_opt_in, entry=entry, src=src,
+            share_opt_in=share_opt_in, entry=entry, src=src, fields=fields,
         )
     except UnknownEntry:
         return JSONResponse(status_code=404, content=_UNKNOWN_ENTRY)
@@ -162,3 +174,17 @@ async def post_public_feedback(token: str, feedback: PublicFeedbackRequest, requ
     except UnknownToken:
         return JSONResponse(status_code=404, content=_EXPIRED)
     return Response(status_code=204)
+
+
+@router.get("/{slug}/go/{option}")
+async def go_public(slug: str, option: str, request: Request):
+    if await _over_limit("public_go", request, GO_LIMIT_PER_MINUTE):
+        return _rate_limited()
+    try:
+        url = await public_entry.count_go(slug, option)
+    except Exception as e:
+        logger.error("Public entry %r go %r failed: %s", slug, option, e)
+        url = None
+    if url is None:
+        return JSONResponse(status_code=404, content=_UNKNOWN_ENTRY)
+    return RedirectResponse(url, status_code=302)

@@ -1285,6 +1285,13 @@ async def create_workflow_trigger(
             "is_active": trigger.is_active
         }
 
+    # A webhook trigger is created only by POST /{workflow_id}/triggers/webhook, which generates its id and
+    # secret and checks its fields and limit. Stored as given here, a caller could copy another tenant's
+    # webhook_id and write their own secret hash and limit.
+    if trigger_data.trigger_type.strip().lower() == "webhook":
+        raise HTTPException(status_code=400,
+                            detail=f"Create a webhook trigger with POST /api/v1/workflows/{workflow_id}/triggers/webhook")
+
     # Gmail inbound trigger: enrich config so the scheduler can poll run-as-owner.
     # The Business scheduler's _process_gmail_triggers reads owner_user_id/provider/
     # query/processed_ids from this config; owner_user_id has no default, so set it
@@ -1357,7 +1364,8 @@ async def list_workflow_triggers(
         return []
 
     # Whitelist non-sensitive config keys; drop owner_user_id / processed_ids etc.
-    safe_keys = {"query", "provider", "poll_interval_seconds", "webhook_path", "event_pattern"}
+    safe_keys = {"query", "provider", "poll_interval_seconds", "webhook_path", "event_pattern", "webhook_url",
+                 "accept_fields", "limit_per_minute"}
     return [
         {
             "id": str(t.id),
@@ -1613,18 +1621,25 @@ async def create_webhook_trigger(
     scheduler = WorkflowScheduler(db)
 
     # Try to create webhook trigger
-    result = await scheduler.create_webhook_trigger(
-        workflow_id=workflow_id,
-        name=trigger_data.name,
-        webhook_path=trigger_data.config.get("webhook_path", ""),
-        config=trigger_data.config
-    )
+    try:
+        result = await scheduler.create_webhook_trigger(
+            workflow_id=workflow_id,
+            name=trigger_data.name,
+            webhook_path=trigger_data.config.get("webhook_path", ""),
+            config=trigger_data.config
+        )
+    except InvalidRequest as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     
     # Check if it's an error (Community edition)
     if isinstance(result, dict) and "error" in result:
         raise HTTPException(status_code=403, detail=result["error"])
-    
-    return result
+
+    # The secret is shown this once; the trigger keeps only its hash (G174).
+    return {"id": str(result.id), "workflow_id": str(result.workflow_id), "name": result.name,
+            "trigger_type": "webhook", "is_active": result.is_active,
+            "config": {k: v for k, v in (result.config or {}).items() if k != "secret_sha256"},
+            "secret": getattr(result, "issued_secret", None)}
 
 
 @router.post("/{workflow_id}/triggers/event")

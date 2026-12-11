@@ -21,6 +21,14 @@ sender's daily count first, then the tenant's daily total
 when a count cannot be read, the person gets ``busy`` and no run starts. A
 tenant with no AI budget set has no dollar cap, so its entries refuse intake.
 
+A deterministic check (G172) declares more: ``inputs`` (typed fields the platform validates:
+``name``, ``email``, ``hostname``, ``text``), which replace the text and image; ``input_limits``
+(a daily cap per value of a field, e.g. one email address or one checked domain, counted under the
+salted per-sender keys); ``ai: false``, which skips the AI-budget gate only when the bound workflow
+is proven to have no AI step (``no_ai_problem``), and refuses intake otherwise; ``result_fields``
+(the enumerated values ``record_values`` stores as the result); and ``go`` (option -> https URL,
+the counted redirect behind ``GET /public/{slug}/go/{option}``).
+
 The submission row keeps no content. The text, image and reply address go into
 the run's input only; ``purge_public_content`` clears them, the run's and its
 steps' inputs and outputs, the staged image and whatever registered hooks own
@@ -67,6 +75,14 @@ _MAX_SRC_CHARS = 32
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
 _RESERVED_SLUGS = {"result"}
+_FIELD_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+# Each typed input and its default length cap.
+_INPUT_TYPES = {"name": 100, "email": 254, "hostname": 253, "text": 2000}
+_HOST_LABEL_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+# Node types a no-AI workflow may hold; anything else (and any AI adapter) fails no_ai_problem.
+NO_AI_NODE_TYPES = frozenset({"start", "end", "decision", "conditionNode", "transform", "adapter",
+                              "publicReply", "marketingLedger"})
+_AI_ADAPTER_CATEGORIES = frozenset({"ai", "ai_agent"})
 _EMAIL_RE = re.compile(r"^[^@\s,;<>\"()\[\]\\]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 _DKIM_RESULT_RE = re.compile(r"@?([A-Za-z0-9][A-Za-z0-9.-]*)\s*:\s*([A-Za-z]+)")
 # secrets.token_urlsafe(32): 43 urlsafe base64 characters. Nothing else reaches the database.
@@ -141,6 +157,73 @@ class PublicEntry:
     workflow_id: str
     declaration: Dict[str, Any]
     tenant_settings: Dict[str, Any] = field(default_factory=dict)
+    # Set when the entry is read: the bound workflow was proven to have no AI step (no_ai_problem).
+    no_ai: bool = False
+
+    @property
+    def inputs(self) -> List[Dict[str, Any]]:
+        """The declared typed fields, each ``{name, type, required, max_chars}``; malformed ones dropped."""
+        raw = self.declaration.get("inputs")
+        out = []
+        for f in raw if isinstance(raw, list) else []:
+            if (isinstance(f, dict) and isinstance(f.get("name"), str) and _FIELD_NAME_RE.match(f["name"])
+                    and f.get("type") in _INPUT_TYPES):
+                out.append({"name": f["name"], "type": f["type"], "required": f.get("required") is not False,
+                            "max_chars": _limit(f.get("max_chars")) or _INPUT_TYPES[f["type"]]})
+        return out
+
+    @property
+    def input_limits(self) -> Dict[str, int]:
+        raw = self.declaration.get("input_limits")
+        names = {f["name"] for f in self.inputs}
+        if not isinstance(raw, dict):
+            return {}
+        return {k: v for k, v in ((k, _limit(v)) for k, v in raw.items()) if k in names and v is not None}
+
+    @property
+    def per_email_domain_daily(self) -> Optional[int]:
+        """A daily cap per recipient domain (the email field's domain), when declared and the entry has an
+        email input."""
+        if not any(f["type"] == "email" for f in self.inputs):
+            return None
+        return _limit(self.declaration.get("per_email_domain_daily"))
+
+    @property
+    def per_email_domain_exempt(self) -> set:
+        """Recipient domains the per-domain cap skips (big consumer mail providers: the cap protects one
+        company's domain from being flooded). They still count toward the daily checks cap."""
+        raw = self.declaration.get("per_email_domain_exempt")
+        if not isinstance(raw, list):
+            return set()
+        return {normalized_email("x@" + d.strip()).rpartition("@")[2] for d in raw if isinstance(d, str) and d.strip()}
+
+    @property
+    def captcha_action(self) -> Optional[str]:
+        """The Turnstile widget's data-action this entry's page sets; siteverify must answer with it."""
+        value = self.declaration.get("captcha_action")
+        return value if isinstance(value, str) and _CAPTCHA_ACTION_RE.fullmatch(value) else None
+
+    @property
+    def wants_no_ai(self) -> bool:
+        return self.declaration.get("ai") is False
+
+    @property
+    def result_fields(self) -> Dict[str, List[Any]]:
+        raw = self.declaration.get("result_fields")
+        if not isinstance(raw, dict):
+            return {}
+        return {k: list(v) for k, v in raw.items()
+                if isinstance(k, str) and _FIELD_NAME_RE.match(k) and isinstance(v, list) and v
+                and all(isinstance(x, (str, bool)) for x in v)}
+
+    @property
+    def go_targets(self) -> Dict[str, str]:
+        """option -> URL, https only."""
+        raw = self.declaration.get("go")
+        if not isinstance(raw, dict):
+            return {}
+        return {k: v for k, v in raw.items() if isinstance(k, str) and _FIELD_NAME_RE.match(k)
+                and isinstance(v, str) and v.startswith("https://") and len(v) <= 500}
 
     @property
     def channels(self) -> List[str]:
@@ -221,6 +304,21 @@ def _sha256(value: str) -> str:
 
 def hash_token(token: str) -> str:
     return _sha256(token)
+
+
+_CAPTCHA_ACTION_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+CAP_ALERT = "public entry reached 80% of its daily checks cap"
+
+
+def normalized_email(email: str) -> str:
+    """One address per mailbox, for counting: lower case, the +tag dropped, and for Gmail the dots dropped
+    and googlemail.com read as gmail.com."""
+    local, _, domain = (email or "").strip().lower().rpartition("@")
+    local = local.split("+", 1)[0]
+    if domain in _GMAIL_DOMAINS:
+        local, domain = local.replace(".", ""), "gmail.com"
+    return f"{local}@{domain}"
 
 
 def sender_hash(sender_key: str) -> str:
@@ -320,6 +418,16 @@ async def _read_declared_entries() -> List[PublicEntry]:
                 WorkflowDefinition.definition[("metadata", "public_entry", "slug")].as_string().isnot(None),
             ))
         )).all()
+        adapter_categories: Dict[str, str] = {}
+        if any((_declaration(r.workflow_metadata, r.definition) or {}).get("ai") is False for r in rows):
+            from models.community_complete import Adapter
+
+            for meta, category in (await db.execute(select(Adapter.adapter_metadata, Adapter.category))).all():
+                adapter_type = meta.get("adapter_type") if isinstance(meta, dict) else None
+                if isinstance(adapter_type, str) and isinstance(category, str):
+                    # A type listed twice under different categories counts as AI if either says so.
+                    if adapter_categories.get(adapter_type) not in _AI_ADAPTER_CATEGORIES:
+                        adapter_categories[adapter_type] = category
         tenant_ids = {r.tenant_id for r in rows}
         settings_by_tenant: Dict[str, Dict[str, Any]] = {}
         if tenant_ids:
@@ -341,8 +449,14 @@ async def _read_declared_entries() -> List[PublicEntry]:
                            row.id, row.tenant_id, slug, PLATFORM_SLUGS_ENV)
             continue
         settings = settings_by_tenant.get(row.tenant_id, {})
+        no_ai = False
+        if decl.get("ai") is False:
+            problem = no_ai_problem(row.definition, adapter_categories)
+            no_ai = problem is None
+            if problem:
+                logger.error("Public entry %r declares ai: false, but %s; it refuses intake", slug, problem)
         entries.append(PublicEntry(slug=slug, tenant_id=row.tenant_id, workflow_id=str(row.id),
-                                   declaration=decl, tenant_settings=settings))
+                                   declaration=decl, tenant_settings=settings, no_ai=no_ai))
     return entries
 
 
@@ -404,6 +518,75 @@ def validate_submission(entry: PublicEntry, channel: str, text: str,
     return image
 
 
+def _clean_input(kind: str, value: str, max_chars: int) -> Optional[str]:
+    value = (value or "").strip()
+    if not value or len(value) > max_chars or re.search(r"[\x00-\x1f\x7f]", value):
+        return None
+    if kind == "email":
+        return value.lower() if _EMAIL_RE.match(value) else None
+    if kind == "hostname":
+        host = value.lower().rstrip(".")
+        labels = host.split(".")
+        if len(labels) < 2 or not all(_HOST_LABEL_RE.match(l) for l in labels) or labels[-1].isdigit():
+            return None
+        return host
+    return value
+
+
+def validate_inputs(entry: PublicEntry, fields: Dict[str, Any]) -> Dict[str, str]:
+    """The declared fields, cleaned (email and hostname lower-cased); undeclared fields are dropped.
+    A missing required field or a bad value is refused: 400 ``{"error": "bad_input", "field": name}``."""
+    out: Dict[str, str] = {}
+    for f in entry.inputs:
+        raw = fields.get(f["name"]) if isinstance(fields, dict) else None
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            if f["required"]:
+                raise PublicInputRejected(400, {"error": "bad_input", "field": f["name"]})
+            continue
+        cleaned = _clean_input(f["type"], raw, f["max_chars"]) if isinstance(raw, str) else None
+        if cleaned is None:
+            raise PublicInputRejected(400, {"error": "bad_input", "field": f["name"]})
+        out[f["name"]] = cleaned
+    return out
+
+
+def no_ai_problem(definition: Any, adapter_categories: Dict[str, str]) -> Optional[str]:
+    """None when the workflow provably has no AI step; otherwise why not. Every node must be one of
+    NO_AI_NODE_TYPES, and every adapter node must name its adapter outright (no ``adapter_id_from``,
+    no fallback) and that adapter must be in the catalog (``adapter_categories``: type -> category)
+    under a category that is not AI."""
+    nodes = definition.get("nodes") if isinstance(definition, dict) else None
+    if not isinstance(nodes, list) or not nodes:
+        return "the workflow has no nodes to check"
+    for n in nodes:
+        node_type = n.get("type") if isinstance(n, dict) else None
+        if node_type not in NO_AI_NODE_TYPES:
+            return f"node type {node_type!r} is not on the no-AI list"
+        if node_type != "adapter":
+            continue
+        params = n.get("parameters") if isinstance(n.get("parameters"), dict) else {}
+        if params.get("adapter_id_from") or params.get("fallback_adapter_id"):
+            return "an adapter node chooses its adapter at run time"
+        adapter = n.get("adapter_id") or params.get("adapter_id")
+        category = adapter_categories.get(adapter) if isinstance(adapter, str) else None
+        if category is None:
+            return f"adapter {adapter!r} is not in the catalog"
+        if category in _AI_ADAPTER_CATEGORIES:
+            return f"adapter {adapter!r} is an AI adapter"
+    return None
+
+
+def build_values(entry: PublicEntry, values: Any) -> Dict[str, Any]:
+    """``{"values": {...}}``: exactly the declared result fields, each one of its declared values."""
+    declared = entry.result_fields
+    if not declared or not isinstance(values, dict) or set(values) != set(declared):
+        raise ValueError("the result must hold exactly the declared result fields")
+    for k, v in values.items():
+        if not any(v is x if isinstance(x, bool) else (not isinstance(v, bool) and v == x) for x in declared[k]):
+            raise ValueError(f"result field {k!r} has an undeclared value")
+    return {"values": dict(values)}
+
+
 async def _insert_submission(entry: PublicEntry, submission_id: uuid.UUID, channel: str, s_hash: str,
                              token_hash: str, share_opt_in: bool, source_hash: Optional[str]) -> bool:
     """False when an email with this source id was already taken (the dedupe key)."""
@@ -431,38 +614,70 @@ async def _set_submission(tenant_id: str, submission_id: uuid.UUID, **values: An
         await db.commit()
 
 
-async def _admit(entry: PublicEntry, s_hash: str) -> Optional[str]:
+async def _admit(entry: PublicEntry, s_hash: str, fields: Optional[Dict[str, str]] = None) -> Optional[str]:
     """None when the submission may run; otherwise why it is busy. Fails closed."""
     per_sender = entry.per_sender_daily
     if per_sender is None:
         logger.error("Public entry %r has no valid per_sender_daily; refusing", entry.slug)
         return "config"
-    try:
-        budget = await ai_budget.daily_budget_usd(entry.tenant_id)
-    except Exception as e:
-        logger.warning("Public entry %r busy: AI budget not read: %s", entry.slug, e)
-        return "budget"
-    if budget is None:
-        logger.error("Public entry %r tenant %s has no %s; refusing", entry.slug, entry.tenant_id,
-                     ai_budget.SETTING_KEY)
+    if entry.wants_no_ai and not entry.no_ai:
+        logger.error("Public entry %r declares ai: false but its workflow is not proven to have no AI step; "
+                     "refusing", entry.slug)
         return "config"
+    if not entry.wants_no_ai:
+        try:
+            budget = await ai_budget.daily_budget_usd(entry.tenant_id)
+        except Exception as e:
+            logger.warning("Public entry %r busy: AI budget not read: %s", entry.slug, e)
+            return "budget"
+        if budget is None:
+            logger.error("Public entry %r tenant %s has no %s; refusing", entry.slug, entry.tenant_id,
+                         ai_budget.SETTING_KEY)
+            return "config"
     try:
         ok, _ = await daily_counters.bump_if_under(
             entry.tenant_id, f"public:{entry.slug}:sender:{s_hash}", Decimal(1), Decimal(per_sender))
         if not ok:
             return "sender_limit"
+        types = {f["name"]: f["type"] for f in entry.inputs}
+        for name, limit in entry.input_limits.items():
+            value = (fields or {}).get(name)
+            if value is None:
+                continue
+            if types.get(name) == "email":
+                value = normalized_email(value)
+            # Under the per-sender keys, so _prune_sender_counts clears them after two days.
+            ok, _ = await daily_counters.bump_if_under(
+                entry.tenant_id, f"public:{entry.slug}:sender:in:{name}:{sender_hash(name + ':' + value)}",
+                Decimal(1), Decimal(limit))
+            if not ok:
+                return "input_limit"
+        domain_cap = entry.per_email_domain_daily
+        email_name = next((f["name"] for f in entry.inputs if f["type"] == "email"), None)
+        if domain_cap is not None and (fields or {}).get(email_name):
+            domain = normalized_email(fields[email_name]).rpartition("@")[2]
+            ok = domain in entry.per_email_domain_exempt or (await daily_counters.bump_if_under(
+                entry.tenant_id, f"public:{entry.slug}:sender:in:email_domain:{sender_hash('email_domain:' + domain)}",
+                Decimal(1), Decimal(domain_cap)))[0]
+            if not ok:
+                return "input_limit"
         cap = entry.daily_checks
         if cap is None:
             logger.error("Public entry %r has no valid daily checks cap (tenant setting %s or "
                          "global_daily_checks); refusing", entry.slug, TENANT_DAILY_CHECKS_SETTING)
             return "config"
-        ok, _ = await daily_counters.bump_if_under(
+        ok, used = await daily_counters.bump_if_under(
             entry.tenant_id, f"public:{entry.slug}:checks", Decimal(1), Decimal(cap))
         if not ok:
             return "checks_cap"
+        threshold = Decimal(cap) * Decimal("0.8")
+        if used >= threshold > used - 1:   # once a day, on the check that crosses it
+            logger.warning("%s: %r at %s of %s", CAP_ALERT, entry.slug, used, cap)
     except Exception as e:
         logger.error("Public entry %r limit not checked; refusing: %s", entry.slug, e)
         return "counter_unavailable"
+    if entry.wants_no_ai:
+        return None
     try:
         await ai_budget.check_budget(entry.tenant_id)
     except Exception as e:
@@ -517,7 +732,8 @@ async def _start_run(entry: PublicEntry, submission_id: uuid.UUID, input_data: D
 
 async def submit(slug: str, *, channel: str, text: str, image: Optional[UploadedImage], sender_key: str,
                  share_opt_in: bool, source_message_id: Optional[str] = None, subject: Optional[str] = None,
-                 entry: Optional[PublicEntry] = None, src: Optional[str] = None) -> SubmitResult:
+                 entry: Optional[PublicEntry] = None, src: Optional[str] = None,
+                 fields: Optional[Dict[str, Any]] = None) -> SubmitResult:
     """Take one submission. Raises UnknownEntry / PublicInputRejected for the caller to
     answer; every limit, budget or availability problem is a ``busy`` result instead.
 
@@ -526,7 +742,13 @@ async def submit(slug: str, *, channel: str, text: str, image: Optional[Uploaded
     The sender is part of the key so that one sender cannot use another's
     Message-ID to suppress that person's check."""
     entry = entry or await find_entry(slug)
-    image = validate_submission(entry, channel, text, image)
+    cleaned: Optional[Dict[str, str]] = None
+    if entry.inputs:
+        if channel not in entry.channels:
+            raise UnknownEntry(f"{entry.slug} does not take {channel}")
+        cleaned, image = validate_inputs(entry, fields or {}), None
+    else:
+        image = validate_submission(entry, channel, text, image)
     try:
         s_hash = sender_hash(sender_key)
     except EntryUnavailable as e:
@@ -542,7 +764,7 @@ async def submit(slug: str, *, channel: str, text: str, image: Optional[Uploaded
         logger.info("Public entry %r: duplicate %s message ignored", entry.slug, channel)
         return SubmitResult(None, "duplicate")
 
-    reason = await _admit(entry, s_hash)
+    reason = await _admit(entry, s_hash, cleaned)
     if reason is not None:
         await _count(entry.tenant_id, f"public:{entry.slug}:busy:{reason}")
     staged_file_id = None
@@ -563,10 +785,16 @@ async def submit(slug: str, *, channel: str, text: str, image: Optional[Uploaded
         "submission_id": str(submission_id),
         "entry_slug": entry.slug,
         "channel": channel,
-        "text": text or "",
         "share_opt_in": bool(share_opt_in),
-        "image": {"file_id": staged_file_id, "content_type": image.content_type} if staged_file_id else None,
     }
+    if cleaned is not None:
+        input_data["fields"] = cleaned
+        # Off a deploy environment the run is a test: its lead is marked test_mode and never counted.
+        input_data["test_mode"] = not is_deploy_env()
+    else:
+        input_data["text"] = text or ""
+        input_data["image"] = ({"file_id": staged_file_id, "content_type": image.content_type}
+                               if staged_file_id else None)
     if channel == "email":
         input_data["reply_to"] = sender_key
         input_data["subject"] = _one_line(subject or "")
@@ -654,6 +882,41 @@ async def record_result(tenant_id: str, submission_id: str, *, verdict: str, con
     if reused:
         await _count(tenant_id, f"public:{recorded.entry_slug}:reused")
     return result
+
+
+async def _store_result(tenant_id: str, submission_id: str, result: Dict[str, Any]) -> bool:
+    """Store ``result`` on a pending submission and mark it done; False when there is no such pending one."""
+    async with daily_counters.tenant_session(tenant_id) as db:
+        recorded = (await db.execute(
+            update(PublicSubmission)
+            .where(PublicSubmission.id == uuid.UUID(str(submission_id)), PublicSubmission.status == "pending")
+            .values(status="done", result=result)
+            .returning(PublicSubmission.id))).first()
+        await db.commit()
+    return recorded is not None
+
+
+async def record_values(entry: PublicEntry, tenant_id: str, submission_id: str,
+                        values: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Store a deterministic check's declared result values (``build_values``) and mark the submission
+    done; returns the stored result, or None when there is no such pending submission. Raises
+    ValueError for values the entry doesn't declare."""
+    result = build_values(entry, values)
+    return result if await _store_result(tenant_id, submission_id, result) else None
+
+
+async def count_go(slug: str, option: str) -> Optional[str]:
+    """The declared https URL behind ``option``, after counting the click (best effort); None when the
+    entry or the option is unknown."""
+    try:
+        entry = await find_entry(slug)
+    except (UnknownEntry, EntryUnavailable):
+        return None
+    url = entry.go_targets.get(option) if isinstance(option, str) else None
+    if url is None:
+        return None
+    await _count(entry.tenant_id, f"public:{entry.slug}:go:{option}")
+    return url
 
 
 async def set_content_key(tenant_id: str, submission_id: str, key: str) -> None:

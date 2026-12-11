@@ -1,6 +1,6 @@
 """Request and response bodies of the public entry routes (G105)."""
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +18,11 @@ class PublicVerdict(BaseModel):
     votes: Dict[str, PublicVote] = Field(default_factory=dict)
 
 
+class PublicValues(BaseModel):
+    """A deterministic check's result (G172): its declared result fields, each one of its declared values."""
+    values: Dict[str, Union[bool, str]]
+
+
 class PublicSubmitResponse(BaseModel):
     token: Optional[str] = None
     status: str
@@ -25,7 +30,7 @@ class PublicSubmitResponse(BaseModel):
 
 class PublicResultResponse(BaseModel):
     status: str
-    result: Optional[PublicVerdict] = None
+    result: Optional[Union[PublicVerdict, PublicValues]] = None
 
 
 class PublicFeedbackRequest(BaseModel):

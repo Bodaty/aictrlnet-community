@@ -488,3 +488,33 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     from passlib.context import CryptContext
     pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
     return pwd_context.verify(plain_password, hashed_password)
+
+_PURPOSE_PREFIX = "p1:"
+
+
+@lru_cache(maxsize=8)
+def _purpose_key(purpose: str, material: str) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=b"aictrlnet-purpose-v1:" + purpose.encode()).derive(
+        base64.urlsafe_b64decode(coerce_fernet_key(material)))
+
+
+def seal_for(purpose: str, data: Any, bound_to: bytes) -> str:
+    """``data`` under AES-256-GCM with a key derived for ``purpose`` alone (HKDF from the platform key), bound to
+    ``bound_to`` as associated data. Nothing encrypted another way (a credential's ``encrypt_data`` token, or a
+    value sealed for another purpose or binding) opens with ``open_sealed``."""
+    nonce = os.urandom(_NONCE_BYTES)
+    sealed = AESGCM(_purpose_key(purpose, ENCRYPTION_KEY)).encrypt(nonce, json.dumps(data).encode(), bound_to)
+    return _PURPOSE_PREFIX + base64.urlsafe_b64encode(nonce + sealed).decode()
+
+
+def open_sealed(purpose: str, token: str, bound_to: bytes) -> Any:
+    """The data inside a ``seal_for`` token with the same purpose and binding; ValueError for anything else."""
+    if not isinstance(token, str) or not token.startswith(_PURPOSE_PREFIX):
+        raise ValueError("not a sealed value")
+    try:
+        raw = base64.urlsafe_b64decode(token[len(_PURPOSE_PREFIX):].encode())
+        plain = AESGCM(_purpose_key(purpose, ENCRYPTION_KEY)).decrypt(raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], bound_to)
+    except (InvalidTag, ValueError, TypeError) as exc:
+        raise ValueError("the sealed value does not open here") from exc
+    return json.loads(plain)

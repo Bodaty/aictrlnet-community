@@ -149,7 +149,8 @@ class EmailAdapter(BaseAdapter):
                     "reply_to": {"type": "string", "description": "Reply-to address"},
                     "attachments": {"type": "array", "description": "File attachments: {filename, content, content_type, is_base64}, or {file_id, filename?, content_type?} for a file a step of this run generated (read from the run's own tenant)"},
                     "track_clicks": {"type": "boolean", "description": "SendGrid: false sends links as written (no click-tracking redirect); omitted keeps the account setting. Over SMTP it goes as SendGrid's X-SMTPAPI header, which other relays ignore"},
-                    "track_opens": {"type": "boolean", "description": "SendGrid: false adds no open-tracking pixel; omitted keeps the account setting. Over SMTP it goes as SendGrid's X-SMTPAPI header, which other relays ignore"}
+                    "track_opens": {"type": "boolean", "description": "SendGrid: false adds no open-tracking pixel; omitted keeps the account setting. Over SMTP it goes as SendGrid's X-SMTPAPI header, which other relays ignore"},
+                    "list_unsubscribe": {"type": "string", "description": "An https unsubscribe link: adds the List-Unsubscribe and List-Unsubscribe-Post (one-click, RFC 8058) headers. Anything but a plain https URL refuses the send"}
                 },
                 required_parameters=["to", "subject", "body"],
                 async_supported=True,
@@ -205,6 +206,22 @@ class EmailAdapter(BaseAdapter):
             raise ValueError(f"Unknown capability: {request.capability}")
     
     @staticmethod
+    def _unsubscribe_headers(params: Dict[str, Any]) -> Dict[str, str]:
+        """The List-Unsubscribe headers for ``list_unsubscribe``, or {} when it is absent. A value that is not
+        a plain https URL raises ValueError, so a header can never be injected."""
+        url = params.get("list_unsubscribe")
+        if url is None or url == "":
+            return {}
+        if (not isinstance(url, str) or not url.startswith("https://") or len(url) > 2000
+                or any(c in url for c in "<>,\r\n \t") or any(ord(c) < 32 or ord(c) == 127 for c in url)):
+            raise ValueError("list_unsubscribe must be a plain https URL")
+        return {"List-Unsubscribe": f"<{url}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+
+    def _bad_request(self, request: AdapterRequest, error: str) -> AdapterResponse:
+        return AdapterResponse(request_id=request.id, capability=request.capability, status="error",
+                               error=error, duration_ms=0)
+
+    @staticmethod
     def _tracking_settings(params: Dict[str, Any]) -> Dict[str, Any]:
         """SendGrid ``tracking_settings`` for an explicit ``track_clicks`` / ``track_opens`` (a real bool
         only; anything else leaves the account's own setting in force)."""
@@ -254,6 +271,8 @@ class EmailAdapter(BaseAdapter):
                 payload["reply_to"] = {"email": reply_to}
             if tracking := self._tracking_settings(params):
                 payload["tracking_settings"] = tracking
+            if unsubscribe := self._unsubscribe_headers(params):
+                payload["headers"] = unsubscribe
             files = await self._resolve_attachments(params.get("attachments") or [],
                                                     (request.context or {}).get("tenant_id"))
             if files:
@@ -297,6 +316,10 @@ class EmailAdapter(BaseAdapter):
 
     async def _handle_send_email(self, request: AdapterRequest) -> AdapterResponse:
         """Handle sending a single email."""
+        try:
+            unsubscribe_headers = self._unsubscribe_headers(request.parameters)
+        except ValueError as e:
+            return self._bad_request(request, str(e))
         if self.provider == "sendgrid":
             return await self._send_via_sendgrid(request)
         start_time = datetime.utcnow()
@@ -326,6 +349,8 @@ class EmailAdapter(BaseAdapter):
 
             if smtpapi := self._smtpapi_header(request.parameters):
                 msg["X-SMTPAPI"] = smtpapi
+            for name, value in unsubscribe_headers.items():
+                msg[name] = value
             
             # Add body
             body_text = request.parameters["body"]

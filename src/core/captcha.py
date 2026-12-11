@@ -45,10 +45,11 @@ def allowed_hostnames() -> Optional[Set[str]]:
     return hosts
 
 
-async def verify_turnstile(token: str, remote_ip: str) -> bool:
+async def verify_turnstile(token: str, remote_ip: str, expected_action: Optional[str] = None) -> bool:
     """True only for a token Cloudflare accepts, solved on one of our own pages: the
     siteverify ``hostname`` must be a host of PUBLIC_ENTRY_ALLOWED_ORIGINS (a deploy
-    environment without that variable refuses every token)."""
+    environment without that variable refuses every token), and with ``expected_action``
+    its ``action`` must be that widget action (a token solved on another form is refused)."""
     secret = os.getenv("TURNSTILE_SECRET_KEY", "")
     if not secret:
         if is_deploy_env():
@@ -84,5 +85,8 @@ async def verify_turnstile(token: str, remote_ip: str) -> bool:
     hostname = body.get("hostname")
     if not isinstance(hostname, str) or hostname.lower() not in hosts:
         logger.warning("Turnstile token solved on %r, not on an allowed host; not verified", hostname)
+        return False
+    if expected_action is not None and body.get("action") != expected_action:
+        logger.warning("Turnstile token solved for another action; not verified")
         return False
     return True

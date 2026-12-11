@@ -1,4 +1,7 @@
-"""publicReply: record the verdict a public entry's page polls and, for email, send it once."""
+"""publicReply: record the verdict a public entry's page polls and, for email, send it once.
+
+With ``values_key`` instead of ``result_key`` (G172), it records a deterministic check's declared result
+values (``public_entry.record_values``) for the page to poll; nothing is sent."""
 
 import logging
 from typing import Any, Dict, Optional
@@ -44,6 +47,9 @@ class PublicReplyNode(BaseNode):
         submission_id = input_data.get("submission_id")
         if not tenant_id or not submission_id:
             raise ValueError("publicReply needs a tenant and a submission_id in the run input")
+        values_key = self.config.parameters.get("values_key")
+        if isinstance(values_key, str) and values_key:
+            return await self._record_values(tenant_id, submission_id, input_data, values_key)
         result_key = self.config.parameters.get("result_key")
         verdict = input_data.get(result_key) if isinstance(result_key, str) else None
         if isinstance(verdict, dict) and isinstance(verdict.get("busy"), str) and verdict["busy"]:
@@ -89,6 +95,27 @@ class PublicReplyNode(BaseNode):
                 logger.warning("publicReply: email for submission %s not delivered: %s", submission_id, delivery.reason)
                 out["delivery_reason"] = delivery.reason
         return out
+
+    async def _record_values(self, tenant_id: str, submission_id: str, input_data: Dict[str, Any],
+                             values_key: str) -> Dict[str, Any]:
+        from services import public_entry
+
+        values = input_data.get(values_key)
+        stored = None
+        try:
+            entry = await public_entry.find_entry(input_data.get("entry_slug") or "")
+            if entry.tenant_id != tenant_id:
+                raise ValueError("the entry belongs to another tenant")
+            stored = await public_entry.record_values(entry, tenant_id, submission_id, values)
+        except (ValueError, public_entry.UnknownEntry, public_entry.EntryUnavailable) as e:
+            from core.error_refs import log_failure
+
+            log_failure(logger, f"publicReply: values for submission {submission_id}", e)
+            await public_entry.mark_failed(tenant_id, submission_id)
+            raise ValueError(f"publicReply: no valid values under {values_key!r}; submission marked failed")
+        if stored is None:
+            return {"recorded": False, "skipped": "already_recorded", "channel": input_data.get("channel")}
+        return {"recorded": True, "values": stored["values"], "channel": input_data.get("channel")}
 
     async def _reply_busy(self, tenant_id: str, submission_id: str, reason: str,
                           input_data: Dict[str, Any], send_text: Any) -> Dict[str, Any]:

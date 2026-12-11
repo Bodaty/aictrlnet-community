@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict
 
 from nodes.base_node import AdapterCallError, BaseNode
@@ -12,6 +13,44 @@ logger = logging.getLogger(__name__)
 
 # Upstream errors that are usually gone on a second try: rate limits and server-side
 # failures. A 4xx other than 429 (bad key, bad request) is never retried.
+SEALED = "$sealed"
+_PLACEHOLDER_RE = re.compile(r"\[\[([a-z_]{1,32})\]\]")
+# A filled URL goes into email text and HTML attributes as it is: https, and no character that could leave
+# an attribute or start markup.
+_SAFE_URL_RE = re.compile(r"https://[A-Za-z0-9._~:/?=%+-]{1,1000}")
+
+
+SEAL_PURPOSE = "adapter-node-seal"
+
+
+def _run_binding(context: Dict[str, Any]) -> bytes:
+    tenant, run = (context or {}).get("tenant_id"), (context or {}).get("workflow_instance_id")
+    if not tenant or not run:
+        raise ValueError("sealed values need the run's tenant and execution")
+    return f"{tenant}\x1f{run}".encode()
+
+
+def seal(value: Any, context: Dict[str, Any]) -> Dict[str, str]:
+    """``value`` sealed for this run, as ``{"$sealed": ...}``: what the run keeps. Its own key (core.crypto
+    ``seal_for``, purpose ``adapter-node-seal``), bound to the run's tenant and execution, so only a later step of
+    the same run opens it: never a credential's ciphertext, a literal in the definition, or another run's links."""
+    from core.crypto import seal_for
+
+    return {SEALED: seal_for(SEAL_PURPOSE, value, _run_binding(context))}
+
+
+def unseal(value: Any, context: Dict[str, Any]) -> Any:
+    """The value inside a ``seal`` made in this run; ValueError for anything else."""
+    from core.crypto import open_sealed
+
+    if not isinstance(value, dict) or set(value) != {SEALED} or not isinstance(value[SEALED], str):
+        raise ValueError("fill_sealed: the source is not a sealed value")
+    try:
+        return open_sealed(SEAL_PURPOSE, value[SEALED], _run_binding(context))
+    except ValueError:
+        raise ValueError("fill_sealed: the sealed value was not sealed in this run") from None
+
+
 DEFAULT_RETRY_ERROR_CODES = ("HTTP_429", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504", "HTTP_520", "HTTP_529")
 
 
@@ -22,6 +61,12 @@ class AdapterNode(BaseNode):
     failure kept by ``fail_on_error: false`` with its ``_failed``, ``error`` and ``error_code``)
     is returned under that one key. The run's data accumulates step over step, so a later step
     can tell this call's answer from another adapter step's, including whether it failed.
+
+    ``seal_output_keys``: keys of the adapter's answer kept sealed for this run (``seal``), so a working link the adapter
+    returns (the lead store's unsubscribe, delete and confirm links) never lands in the run's stored data.
+    ``fill_sealed: {"from": path, "into": [param, ...]}`` decrypts that sealed map only while this call is made
+    and puts each https URL in place of its ``[[name]]`` placeholder in those parameters; a placeholder left
+    unfilled, or a value that isn't a safe https URL, refuses the call. Outputs and dry runs keep placeholders.
 
     ``degrade_on_error``: a reason (such as ``"send_failed"``). When the call fails and the
     failure is kept (``fail_on_error: false``), the step's output also carries a top-level
@@ -98,11 +143,14 @@ class AdapterNode(BaseNode):
             }
 
         try:
+            call_params = self._fill_sealed(adapter_params, input_data, context)
+            if self.config.parameters.get("seal_output_keys"):
+                _run_binding(context)  # refuse before the call, not after the answer is in
             # Call adapter, retrying a transient failure when the step asks for it.
-            result, attempts = await self._call_with_retry(adapter_id, capability, adapter_params, context)
+            result, attempts = await self._call_with_retry(adapter_id, capability, call_params, context)
 
             # Process adapter response
-            output = self._process_adapter_response(result)
+            output = self._seal_output(self._process_adapter_response(result), context)
 
             # Add metadata
             output["_adapter_called"] = adapter_id
@@ -206,6 +254,39 @@ class AdapterNode(BaseNode):
                     "_failed": True
                 }
     
+    def _seal_output(self, output: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        keys = self.config.parameters.get("seal_output_keys") or []
+        if not keys:
+            return output
+        output = dict(output)
+        for key in keys:
+            if key in output and output[key] is not None:
+                output[key] = seal(output[key], context)
+        return output
+
+    def _fill_sealed(self, adapter_params: Dict[str, Any], input_data: Dict[str, Any],
+                     context: Dict[str, Any]) -> Dict[str, Any]:
+        spec = self.config.parameters.get("fill_sealed")
+        if not spec:
+            return adapter_params
+        values = unseal(self._get_nested_value(input_data, str(spec.get("from") or "")), context)
+        if not isinstance(values, dict):
+            raise ValueError("fill_sealed: the sealed value is not a map")
+        filled = dict(adapter_params)
+        for param in spec.get("into") or []:
+            text = filled.get(param)
+            if not isinstance(text, str):
+                continue
+
+            def put(match):
+                url = values.get(match.group(1))
+                if not isinstance(url, str) or not _SAFE_URL_RE.fullmatch(url):
+                    raise ValueError(f"fill_sealed: no safe https value for [[{match.group(1)}]]")
+                return url
+
+            filled[param] = _PLACEHOLDER_RE.sub(put, text)
+        return filled
+
     async def _call_with_retry(self, adapter_id, capability, adapter_params, context):
         """Call the adapter; on an error whose code is in ``retry_on_error_codes``,
         wait and try again, up to ``retry_attempts`` more times (default 0: no retry).

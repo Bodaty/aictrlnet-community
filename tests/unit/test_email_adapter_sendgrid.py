@@ -150,3 +150,21 @@ async def test_sendgrid_tracking_is_set_per_message_only_when_asked(monkeypatch,
         parameters={"to": "person@example.org", "subject": "s", "body": "b", **params}))
     assert response.status == "success", response.error
     assert seen["body"].get("tracking_settings") == expected
+
+
+@pytest.mark.asyncio
+async def test_sendgrid_carries_the_one_click_unsubscribe_headers(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202)
+
+    _patch_httpx(monkeypatch, handler)
+    url = "https://leads.example.test/unsubscribe?t=instant-1.abc"
+    r = await EmailAdapter(_sendgrid_config()).execute(AdapterRequest(
+        capability="send_email", parameters={"to": "person@example.org", "subject": "s", "body": "b",
+                                             "list_unsubscribe": url}))
+    assert r.status == "success", r.error
+    assert seen["body"]["headers"] == {"List-Unsubscribe": f"<{url}>",
+                                       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}

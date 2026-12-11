@@ -2149,3 +2149,19 @@ async def test_a_failed_trend_bump_never_changes_the_busy_outcome(backend):
     await public_entry.submit("ask", channel="web", text="a", image=None, sender_key="203.0.113.60", share_opt_in=False)
     r = await public_entry.submit("ask", channel="web", text="b", image=None, sender_key="203.0.113.60", share_opt_in=False)
     assert (r.status, r.reason) == ("busy", "sender_limit") and r.token
+
+
+
+@pytest.mark.asyncio
+async def test_turnstile_action_must_match_when_one_is_expected(monkeypatch):
+    monkeypatch.setenv("TURNSTILE_SECRET_KEY", "secret")
+    monkeypatch.setattr(captcha, "is_deploy_env", lambda: True)
+    monkeypatch.setenv("PUBLIC_ENTRY_ALLOWED_ORIGINS", "https://hitlai.example.test")
+    ok = {"success": True, "hostname": "hitlai.example.test", "action": "quantum-check"}
+    _fake_httpx(monkeypatch, _FakeResponse(200, ok))
+    assert await captcha.verify_turnstile("tok", "203.0.113.7", expected_action="quantum-check") is True
+    _fake_httpx(monkeypatch, _FakeResponse(200, {**ok, "action": "other-form"}))
+    assert await captcha.verify_turnstile("tok", "203.0.113.7", expected_action="quantum-check") is False
+    _fake_httpx(monkeypatch, _FakeResponse(200, {k: v for k, v in ok.items() if k != "action"}))
+    assert await captcha.verify_turnstile("tok", "203.0.113.7", expected_action="quantum-check") is False
+    assert await captcha.verify_turnstile("tok", "203.0.113.7") is True   # no action expected
