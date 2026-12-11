@@ -166,6 +166,44 @@ def test_a_workflow_without_nodes_is_not_proven_no_ai():
     assert public_entry.no_ai_problem({}, NON_AI)
 
 
+# The proof reads a node the way the engine runs it (workflow_execution.node_config_from_definition):
+# parameters, else config, else data, with a nested config flattened in. A node whose adapter the
+# engine would resolve differently from what the proof sees is refused.
+@pytest.mark.parametrize("node", [
+    # no "parameters": the engine runs config's adapter, not the top-level one
+    {"type": "adapter", "adapter_id": "email", "config": {"adapter_id": "vertex_ai"}},
+    # the engine runs parameters' adapter; the top-level one is never read
+    {"type": "adapter", "adapter_id": "email", "parameters": {"adapter_id": "vertex_ai"}},
+    # a nested config is flattened into parameters, run-time choice included
+    {"type": "adapter", "parameters": {"adapter_id": "email", "config": {"adapter_id_from": "chosen"}}},
+    {"type": "adapter", "parameters": {"adapter_id": "email", "config": {"fallback_adapter_id": "vertex_ai"}}},
+    # no parameters or config: the engine runs data's adapter
+    {"type": "adapter", "data": {"adapter_id": "vertex_ai"}},
+    {"type": "adapter", "data": {"config": {"adapter_id": "vertex_ai"}}},
+    # an adapter key the engine doesn't read this time, but disagrees with the one it runs
+    {"type": "adapter", "parameters": {"adapter_id": "email"}, "config": {"adapter_id": "vertex_ai"}},
+    {"type": "adapter", "parameters": {"adapter_id": "email"}, "data": {"adapter_id_from": "chosen"}},
+], ids=["config-only", "top-level-vs-parameters", "nested-adapter-id-from", "nested-fallback",
+        "data-only", "data-nested-config", "unread-config-disagrees", "unread-data-run-time-choice"])
+def test_an_adapter_the_engine_resolves_differently_fails_the_no_ai_check(node):
+    catalog = {**NON_AI, "vertex_ai": "ai"}
+    assert public_entry.no_ai_problem({"nodes": [{"id": "s", "type": "start"}, {"id": "a", **node}]}, catalog)
+
+
+def test_the_free_check_templates_shape_still_proves_no_ai():
+    """Labels in data beside the adapter's parameters, as the shipped templates have them."""
+    wf = {"nodes": [
+        {"id": "s", "type": "start", "data": {"label": "Start", "description": "d"},
+         "parameters": {"required_inputs": ["domain"]}},
+        {"id": "a", "type": "adapter", "data": {"label": "TLS", "description": "d"},
+         "parameters": {"adapter_id": "tls_readiness", "capability": "check", "output_key": "tls"}},
+        {"id": "m", "type": "adapter", "data": {"label": "Mail"},
+         "parameters": {"adapter_id": "email", "capability": "send", "config": {"timeout_seconds": 30}}},
+        {"id": "e", "type": "end", "data": {"label": "End"}, "parameters": {}},
+    ]}
+    assert public_entry.no_ai_problem(wf, NON_AI) is None
+
+
 # ---------------------------------------------------------------- result fields
 
 @pytest.mark.asyncio

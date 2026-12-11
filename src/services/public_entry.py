@@ -37,6 +37,7 @@ steps' inputs and outputs, the staged image and whatever registered hooks own
 The verdict stays.
 """
 
+import copy
 import hashlib
 import ipaddress
 import logging
@@ -555,6 +556,8 @@ def no_ai_problem(definition: Any, adapter_categories: Dict[str, str]) -> Option
     NO_AI_NODE_TYPES, and every adapter node must name its adapter outright (no ``adapter_id_from``,
     no fallback) and that adapter must be in the catalog (``adapter_categories``: type -> category)
     under a category that is not AI."""
+    from services.workflow_execution import node_config_from_definition
+
     nodes = definition.get("nodes") if isinstance(definition, dict) else None
     if not isinstance(nodes, list) or not nodes:
         return "the workflow has no nodes to check"
@@ -564,16 +567,41 @@ def no_ai_problem(definition: Any, adapter_categories: Dict[str, str]) -> Option
             return f"node type {node_type!r} is not on the no-AI list"
         if node_type != "adapter":
             continue
-        params = n.get("parameters") if isinstance(n.get("parameters"), dict) else {}
+        # Read the node exactly as the engine will run it: parameters, else config, else data, with a
+        # nested config flattened in. The adapter node runs the resolved parameters' adapter_id.
+        try:
+            params = node_config_from_definition(copy.deepcopy(n)).parameters
+        except ValueError as e:
+            return f"an adapter node the engine can't build: {e}"
         if params.get("adapter_id_from") or params.get("fallback_adapter_id"):
             return "an adapter node chooses its adapter at run time"
-        adapter = n.get("adapter_id") or params.get("adapter_id")
+        adapter = params.get("adapter_id")
+        # Every adapter key anywhere on the node must agree with the one the engine runs, so no
+        # source the engine might read instead (now or after a change to its fallbacks) names another.
+        for where in _adapter_key_sources(n):
+            if where.get("adapter_id_from") or where.get("fallback_adapter_id"):
+                return "an adapter node chooses its adapter at run time"
+            if "adapter_id" in where and where["adapter_id"] != adapter:
+                return "an adapter node names more than one adapter"
         category = adapter_categories.get(adapter) if isinstance(adapter, str) else None
         if category is None:
             return f"adapter {adapter!r} is not in the catalog"
         if category in _AI_ADAPTER_CATEGORIES:
             return f"adapter {adapter!r} is an AI adapter"
     return None
+
+
+def _adapter_key_sources(n: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every dict on an adapter node the engine reads adapter keys from: the node itself, its
+    parameters, config and data, and a config nested in any of those."""
+    out = [n]
+    for key in ("parameters", "config", "data"):
+        d = n.get(key)
+        if isinstance(d, dict):
+            out.append(d)
+            if isinstance(d.get("config"), dict):
+                out.append(d["config"])
+    return out
 
 
 def build_values(entry: PublicEntry, values: Any) -> Dict[str, Any]:
