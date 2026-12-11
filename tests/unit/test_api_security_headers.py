@@ -56,8 +56,12 @@ def _app():
     return app
 
 
-def test_the_middleware_is_outermost():
-    assert create_app().user_middleware[0].cls is SecurityHeadersMiddleware
+def test_the_middleware_is_outermost_after_the_client_address():
+    # Only TrustedProxyMiddleware, which sets the client address and sends nothing, is outside.
+    from middleware.trusted_proxy import TrustedProxyMiddleware
+
+    stack = [m.cls for m in create_app().user_middleware]
+    assert stack[:2] == [TrustedProxyMiddleware, SecurityHeadersMiddleware]
 
 
 def test_a_json_response_carries_the_headers():

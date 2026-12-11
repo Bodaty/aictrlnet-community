@@ -147,15 +147,22 @@ def _asgi_client(app) -> httpx.AsyncClient:
 
 
 @pytest_asyncio.fixture
-async def client():
+async def client(monkeypatch):
     import warnings
+
+    # The in-process transport's peer (127.0.0.1) stands in for our proxy, so the X-Forwarded-For
+    # these tests send is read (core.rate_limit trusts it only from TRUSTED_PROXY_CIDRS).
+    monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "127.0.0.0/8")
 
     with warnings.catch_warnings():  # unrelated routers' deprecation warnings on import
         warnings.simplefilter("ignore")
         from api.v1.endpoints.public_entry import router
 
+    from middleware.trusted_proxy import TrustedProxyMiddleware
+
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
+    app.add_middleware(TrustedProxyMiddleware)
     async with _asgi_client(app) as c:
         yield c
 

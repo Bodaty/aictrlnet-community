@@ -21,7 +21,6 @@ from typing import Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, status
 
-from core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -43,25 +42,17 @@ def _memory_incr(key: str, window_seconds: int) -> int:
 
 
 def client_ip(request: Optional[Request]) -> str:
-    """The client address our own proxy saw, for rate-limit keys.
+    """The client address for rate-limit keys: ``request.client``.
 
-    Each trusted proxy appends the address it received from, so the client is the
-    X-Forwarded-For entry TRUSTED_PROXY_HOPS from the right (1 behind Cloud Run or Caddy).
-    Entries left of that are whatever the caller sent and are ignored; the first entry was
-    never safe to use. With no proxy (0), or fewer entries than proxies, the socket peer.
+    middleware.trusted_proxy.TrustedProxyMiddleware has already set it, outermost in every
+    edition: the X-Forwarded-For hop our own proxy appended when the connection comes from a
+    peer in TRUSTED_PROXY_CIDRS, the socket peer otherwise. Every start line runs uvicorn with
+    its own proxy-header handling off, so nothing else rewrites it.
     """
     if request is None:
         return "unknown"
     client = getattr(request, "client", None)
-    peer = getattr(client, "host", None) or "unknown"
-    hops = max(0, int(get_settings().TRUSTED_PROXY_HOPS))
-    if hops == 0:
-        return peer
-    # A proxy may add its own header line rather than append to the client's: read every line.
-    getlist = getattr(request.headers, "getlist", None)
-    lines = getlist("x-forwarded-for") if getlist else [request.headers.get("x-forwarded-for", "")]
-    entries = [e.strip() for line in lines for e in (line or "").split(",") if e.strip()]
-    return entries[-hops] if len(entries) >= hops else peer
+    return getattr(client, "host", None) or "unknown"
 
 
 async def count_in_window(bucket: str, identifier: str, window_seconds: int) -> int:

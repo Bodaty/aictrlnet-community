@@ -34,13 +34,12 @@ fi\n\
 # Start the application on the PORT specified by Cloud Run\n\
 # gunicorn + UvicornWorker: a wedged worker is killed+respawned after --timeout.\n\
 exec gunicorn main:app \\\n\
-    -k uvicorn.workers.UvicornWorker \\\n\
+    -k core.uvicorn_worker.TrustedProxyUvicornWorker \\\n\
     --bind ${HOST:-0.0.0.0}:${PORT:-8080} \\\n\
     --workers ${WORKERS:-2} \\\n\
     --timeout 120 \\\n\
     --graceful-timeout 30 \\\n\
     --keep-alive 5 \\\n\
-    --forwarded-allow-ips="*" \\\n\
     --log-level ${LOG_LEVEL:-info}\n\
 ' > /app/startup-cloudrun.sh && chmod +x /app/startup-cloudrun.sh
 

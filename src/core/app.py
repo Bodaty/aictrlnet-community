@@ -370,6 +370,12 @@ class AICtrlNetApp:
         from middleware.security_headers import SecurityHeadersMiddleware
         self.app.add_middleware(SecurityHeadersMiddleware)
 
+        # Outside even that, added last: the client address every later layer reads (tenant
+        # middleware, sign-in limits, audit IPs) comes from our own proxy's forwarded headers
+        # only (middleware/trusted_proxy.py); uvicorn's proxy-header handling is off.
+        from middleware.trusted_proxy import TrustedProxyMiddleware
+        self.app.add_middleware(TrustedProxyMiddleware)
+
     def _add_routes(self):
         """Add routes to the application. Override in subclasses to add more."""
         # Root endpoint

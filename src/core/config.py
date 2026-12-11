@@ -384,6 +384,11 @@ class Settings(BaseSettings):
     # entries from the right (core.rate_limit.client_ip). 1 for Cloud Run (domain mapping) and
     # the self-hosted Caddy; 2 behind an external load balancer in front of Cloud Run; 0 with none.
     TRUSTED_PROXY_HOPS: int = Field(default=1)
+    # Which socket peers are those proxies (core.rate_limit.client_ip): comma-separated networks
+    # or hostnames. X-Forwarded-For is read only from these; empty trusts no peer, so a caller
+    # reaching an edition port directly can't write their own address. Hosted (Cloud Run):
+    # 0.0.0.0/0,::/0. Self-hosted: caddy (the site-https proxy, resolved to its address).
+    TRUSTED_PROXY_CIDRS: str = Field(default="")
     MIN_CONNECTIONS_COUNT: int = Field(default=5)
 
     # Approvals feature flags (PR 1 of approvals workstream).

@@ -56,11 +56,10 @@ echo ""
 # .claude/plans/worker-wedge-permanent-fix.md). --preload imports the app once
 # and forks the workers (as Enterprise and Cloud Run do).
 exec gunicorn main:app \
-    -k uvicorn.workers.UvicornWorker \
+    -k core.uvicorn_worker.TrustedProxyUvicornWorker \
     --preload \
     --workers ${WORKERS:-2} \
     --bind 0.0.0.0:8000 \
     --timeout 120 \
     --graceful-timeout 30 \
-    --keep-alive 5 \
-    --forwarded-allow-ips="*"
+    --keep-alive 5
