@@ -12,10 +12,19 @@ from schemas import (
     SuccessResponse
 )
 from services.api_key_service import APIKeyService
-from api.v1.endpoints._auth_helpers import get_safe_user_id
+from api.v1.endpoints._auth_helpers import get_safe_tenant_id, get_safe_user_id
+from core.administrator_scopes import record_withheld, scopes_for_holder
 from mcp_server.scopes import ALL_SCOPES, describe_scope, scope_action, scope_group
 
 router = APIRouter()
+
+
+async def _refuse_administrator_scopes(db, current_user, scopes) -> None:
+    """403 when the caller asks for a scope only their tenant's administrator may hold."""
+    _, withheld = await scopes_for_holder(db, current_user, get_safe_tenant_id(current_user), scopes)
+    if withheld:
+        raise HTTPException(status_code=403, detail=(
+            f"Only your organization's administrator can create a key with {', '.join(withheld)}"))
 
 
 @router.get("/api-keys/available-scopes")
@@ -77,6 +86,7 @@ async def create_api_key(
     - write:workflows - Create/update workflows
     - admin - Full administrative access
     """
+    await _refuse_administrator_scopes(db, current_user, data.scopes)
     service = APIKeyService(db)
     user_id = get_safe_user_id(current_user)
     return await service.create_api_key(
@@ -117,6 +127,7 @@ async def update_api_key(
     
     Note: The key value itself cannot be changed.
     """
+    await _refuse_administrator_scopes(db, current_user, data.scopes)
     service = APIKeyService(db)
     user_id = get_safe_user_id(current_user)
     api_key = await service.update_api_key(
@@ -193,6 +204,12 @@ async def regenerate_api_key(
     # otherwise fails the stricter validator. See also docs/MCP_V11_CLAIM_AUDIT.md.
     from mcp_server.scopes import ALL_SCOPES
     filtered_scopes = [s for s in (old_key.scopes or []) if s in ALL_SCOPES]
+    # A key made before only administrators could hold an administrator scope comes back
+    # without it.
+    tenant_id = get_safe_tenant_id(current_user)
+    filtered_scopes, withheld = await scopes_for_holder(db, current_user, tenant_id, filtered_scopes)
+    if withheld:
+        record_withheld(current_user, tenant_id, withheld, "api_key_regenerate")
 
     # Create new key with same settings
     new_key_data = APIKeyCreate(

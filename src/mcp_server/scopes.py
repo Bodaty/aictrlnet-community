@@ -189,6 +189,12 @@ _DESCRIPTIONS: dict[str, str] = {
 # the API-key picker + OAuth consent screen can render scopes as an accordion
 # per feature area. Unmapped scopes default to "other" — keep the map in sync
 # when adding scopes.
+# Scopes that only the holder's tenant administrator may carry on a key or token
+# (core.administrator_scopes). SCOPE_GROUPS' "admin" group is a UI label: most of it is a
+# member's own data (usage, subscription, MFA), which any member may read. write:roles' tools
+# all need the tenant's administrator; write:credentials is kept for a tenant-wide store.
+ADMINISTRATOR_SCOPES: frozenset = frozenset({"write:roles", "write:credentials"})
+
 SCOPE_GROUPS: dict[str, str] = {
     # Workflows + Templates + Tasks
     "read:workflows": "workflows",
