@@ -19,6 +19,7 @@ from core.enforcement_simple import LimitType
 from core.usage_tracker import get_usage_tracker
 from core.tenant_context import get_current_tenant_id, writer_tenant
 from core.authz import assert_tenant_access, is_superuser, resolve_caller_tenant
+from core.iam_access import is_tenant_admin
 from middleware.enforcement import require_feature
 from core.upgrade_hints import attach_upgrade_hints
 from models.community import WorkflowDefinition, WorkflowInstance
@@ -110,19 +111,21 @@ async def _authorize_workflow(db, workflow_id, current_user):
     return wf
 
 
-def _is_tenant_admin(current_user, workflow) -> bool:
-    """An administrator of the workflow's own tenant."""
-    return is_superuser(current_user) and \
-        str(resolve_caller_tenant(current_user)) == str(workflow.tenant_id)
+async def _is_tenant_admin(db, current_user, workflow) -> bool:
+    """An administrator of the workflow's own tenant: a platform superuser acting in it, or
+    (Enterprise) a ``tenant_users`` admin of it (core.iam_access)."""
+    if is_superuser(current_user):
+        return str(resolve_caller_tenant(current_user)) == str(workflow.tenant_id)
+    return await is_tenant_admin(db, current_user, workflow.tenant_id)
 
 
-def _refuse_granted_change(workflow, current_user) -> None:
+async def _refuse_granted_change(db, workflow, current_user) -> None:
     """403 unless the caller may mutate this workflow: a granted one (the
     document workflows, the nightly purge) is its tenant administrator's to
     change, delete, run-control, reschedule or re-trigger. Every mutating route
     below passes through here after its tenant check."""
     try:
-        check_granted_workflow_change(workflow, _is_tenant_admin(current_user, workflow))
+        check_granted_workflow_change(workflow, await _is_tenant_admin(db, current_user, workflow))
     except GrantedWorkflowChangeForbidden as e:
         raise HTTPException(status_code=403, detail=str(e))
 
@@ -130,7 +133,7 @@ def _refuse_granted_change(workflow, current_user) -> None:
 async def _authorize_workflow_change(db, workflow_id, current_user):
     """`_authorize_workflow` for a mutating route (see `_refuse_granted_change`)."""
     wf = await _authorize_workflow(db, workflow_id, current_user)
-    _refuse_granted_change(wf, current_user)
+    await _refuse_granted_change(db, wf, current_user)
     return wf
 
 
@@ -801,7 +804,7 @@ async def update_workflow(
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(workflow, current_user, resource_name="Workflow")
-    _refuse_granted_change(workflow, current_user)
+    await _refuse_granted_change(db, workflow, current_user)
 
     # Update fields
     update_data = workflow_update.model_dump(exclude_unset=True)
@@ -901,7 +904,7 @@ async def delete_workflow(
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(workflow, current_user, resource_name="Workflow")
-    _refuse_granted_change(workflow, current_user)
+    await _refuse_granted_change(db, workflow, current_user)
 
     # Import models that have foreign keys to workflow_definitions
     from models.workflow_execution import WorkflowExecution, WorkflowTrigger, WorkflowSchedule
@@ -1091,7 +1094,7 @@ async def pause_workflow(
     if not _wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(_wf, current_user, resource_name="Workflow")
-    _refuse_granted_change(_wf, current_user)
+    await _refuse_granted_change(db, _wf, current_user)
     # Get the latest running instance
     result = await db.execute(
         select(WorkflowInstance)
@@ -1127,7 +1130,7 @@ async def resume_workflow(
     if not _wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(_wf, current_user, resource_name="Workflow")
-    _refuse_granted_change(_wf, current_user)
+    await _refuse_granted_change(db, _wf, current_user)
     # Get the latest paused instance
     result = await db.execute(
         select(WorkflowInstance)
@@ -1163,7 +1166,7 @@ async def cancel_workflow(
     if not _wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(_wf, current_user, resource_name="Workflow")
-    _refuse_granted_change(_wf, current_user)
+    await _refuse_granted_change(db, _wf, current_user)
     # Get the latest active instance
     result = await db.execute(
         select(WorkflowInstance)
@@ -1271,8 +1274,7 @@ async def create_workflow_trigger(
     # administrator of the workflow's tenant (403), through the owning edition's
     # own checks (422 when it refuses); never inserted here as given.
     if trigger_data.trigger_type in SERVER_MANAGED_TRIGGER_TYPES:
-        is_admin = is_superuser(current_user) and \
-            str(resolve_caller_tenant(current_user)) == str(workflow.tenant_id)
+        is_admin = await _is_tenant_admin(db, current_user, workflow)
         try:
             trigger = await create_server_managed_trigger(workflow, trigger_data, is_admin)
         except TriggerRefused as e:
@@ -1439,7 +1441,7 @@ async def create_workflow_schedule(
     if not _wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(_wf, current_user, resource_name="Workflow")
-    _refuse_granted_change(_wf, current_user)
+    await _refuse_granted_change(db, _wf, current_user)
     execution_service = WorkflowExecutionService(db)
     try:
         schedule = await execution_service.create_schedule(
@@ -1485,7 +1487,7 @@ async def delete_workflow_schedule(
     if not parent:
         raise HTTPException(status_code=404, detail="Schedule not found")
     assert_tenant_access(parent, current_user, resource_name="Schedule")
-    _refuse_granted_change(parent, current_user)
+    await _refuse_granted_change(db, parent, current_user)
 
     await db.delete(schedule)
     await db.commit()
@@ -1517,12 +1519,11 @@ async def delete_workflow_trigger(
     if not parent:
         raise HTTPException(status_code=404, detail="Trigger not found")
     assert_tenant_access(parent, current_user, resource_name="Trigger")
-    _refuse_granted_change(parent, current_user)
+    await _refuse_granted_change(db, parent, current_user)
     # A server-managed trigger (the Documents inbox) is an administrator's to
     # remove, as to create: deleting it switches the practice's intake off.
-    if trigger.trigger_type in SERVER_MANAGED_TRIGGER_TYPES and not (
-            is_superuser(current_user)
-            and str(resolve_caller_tenant(current_user)) == str(parent.tenant_id)):
+    if trigger.trigger_type in SERVER_MANAGED_TRIGGER_TYPES and not await _is_tenant_admin(
+            db, current_user, parent):
         raise HTTPException(
             status_code=403,
             detail=f"Only an administrator can delete a {trigger.trigger_type} trigger")
@@ -1590,7 +1591,7 @@ async def create_workflow_schedule_via_scheduler(
     if not _wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_tenant_access(_wf, current_user, resource_name="Workflow")
-    _refuse_granted_change(_wf, current_user)
+    await _refuse_granted_change(db, _wf, current_user)
     scheduler = WorkflowScheduler(db)
     
     # Try to create schedule - will fail with upgrade message if Community
