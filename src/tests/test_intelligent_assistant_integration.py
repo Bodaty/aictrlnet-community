@@ -29,23 +29,12 @@ from services.conversation_escalation_handler import ConversationEscalationHandl
 
 @pytest.fixture
 async def test_user(db: AsyncSession) -> User:
-    """Create a test user."""
-    from sqlalchemy import select
-
-    # Try to find existing user first
-    result = await db.execute(
-        select(User).filter(User.email == "test@aictrlnet.com")
-    )
-    user = result.scalar_one_or_none()
-
-    if user:
-        return user
-
-    # Create new user if not found
+    """Create a test user with keys unique to this test (the users table is shared by parallel suites)."""
+    suffix = uuid4().hex[:12]
     user = User(
         id=str(uuid4()),
-        email="test@aictrlnet.com",
-        username="test_user",
+        email=f"test-assistant-{suffix}@aictrlnet.test",
+        username=f"test_assistant_{suffix}",
         full_name="Test User",
         hashed_password="test_hash_123",
         is_active=True,
