@@ -197,7 +197,7 @@ class APICallNode(BaseNode):
         """Issue the request and, if redirects are allowed, follow them manually
         — validating each hop's Location against the SSRF guard so a redirect
         can't reach an internal/metadata address."""
-        from core.ssrf import validate_outbound_url
+        from core.ssrf import validate_user_destination
         resp = await client.request(**request_kwargs)
         hops = 0
         while follow and resp.is_redirect and hops < max_hops:
@@ -205,7 +205,7 @@ class APICallNode(BaseNode):
             if not loc:
                 break
             next_url = str(resp.url.join(loc))
-            validate_outbound_url(next_url)  # raises SSRFError on internal target
+            validate_user_destination(next_url)  # raises SSRFError on an internal target
             method = "GET" if resp.status_code == 303 else request_kwargs["method"]
             resp = await client.request(
                 method=method, url=next_url, headers=request_kwargs.get("headers")
@@ -224,8 +224,9 @@ class APICallNode(BaseNode):
         """Make the HTTP request."""
         # SSRF guard: block user-supplied URLs that resolve to internal /
         # metadata addresses (re-resolves DNS to defeat rebinding).
-        from core.ssrf import validate_outbound_url, pin_outbound_client
-        validate_outbound_url(url)
+        # The URL is the workflow author's: public, or a private host:port the operator listed.
+        from core.ssrf import validate_user_destination, pin_user_client
+        validate_user_destination(url)
         timeout = self.config.parameters.get("timeout", 30)
         follow_redirects = self.config.parameters.get("follow_redirects", True)
         max_retries = self.config.parameters.get("max_retries", 0)
@@ -234,9 +235,9 @@ class APICallNode(BaseNode):
         # Never let httpx auto-follow redirects: a 30x to http://169.254.169.254
         # would bypass the initial SSRF check. We follow manually below and
         # re-validate every hop.
-        # pin_outbound_client pins the validated IP at connect time, closing
-        # the DNS-rebind window between validate_outbound_url and the connect.
-        async with pin_outbound_client(httpx.AsyncClient(
+        # pin_user_client pins the validated IP at connect time, closing
+        # the DNS-rebind window between validate_user_destination and the connect.
+        async with pin_user_client(httpx.AsyncClient(
             follow_redirects=False,
             timeout=timeout
         )) as client:

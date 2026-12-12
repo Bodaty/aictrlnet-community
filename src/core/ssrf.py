@@ -329,11 +329,11 @@ def _pin_validator_listed(hostname: str, ip_addr, port: int) -> bool:
     ip_s = str(ip_addr)
     if host in METADATA_HOSTS or _never_allowed_ip(ip_s):
         return False
+    if _is_listed(host, port):
+        return True  # also a tailnet (100.64.0.0/10) address, which is neither blocked nor global
     if _is_blocked_ip(ip_s) or host in BLOCKED_HOSTNAMES:
-        allowed = _is_listed(host, port)
-        if not allowed:
-            logger.warning("Refused a connection to a user-supplied host %r at %s", host, ip_s)
-        return allowed
+        logger.warning("Refused a connection to a user-supplied host %r at %s", host, ip_s)
+        return False
     return ip_addr.is_global
 
 

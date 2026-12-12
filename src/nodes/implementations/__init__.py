@@ -7,6 +7,7 @@ from .decision_node import DecisionNode
 from .api_call_node import APICallNode
 from .data_source_node import DataSourceNode
 from .notification_node import NotificationNode
+from .previous_run_node import PreviousRunNode
 from .transform_node import TransformNode
 from .adapter_node import AdapterNode
 from .mcp_node import MCPNode
@@ -43,6 +44,7 @@ __all__ = [
     "APICallNode",
     "DataSourceNode",
     "NotificationNode",
+    "PreviousRunNode",
     "TransformNode",
     "AdapterNode",
     "MCPNode",

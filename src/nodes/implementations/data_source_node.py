@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 import httpx
 
-from core.ssrf import pin_outbound_client, validate_outbound_url
+from core.ssrf import pin_user_client, validate_user_destination
 from ..base_node import AdapterCallError, BaseNode
 from ..models import NodeConfig
 from events.event_bus import event_bus
@@ -107,12 +107,13 @@ class DataSourceNode(BaseNode):
             if api_key:
                 headers[api_key_header] = api_key
         
-        # The URL is the workflow author's (or a template's, or a model's): only a public
-        # address, pinned at connect time, with no redirect followed (core/ssrf.py).
-        validate_outbound_url(url)
+        # The URL is the workflow author's (or a template's, or a model's): a public address or
+        # a private host:port the operator listed, pinned at connect time, with no redirect
+        # followed (core/ssrf.py).
+        validate_user_destination(url)
 
         # Make request
-        async with pin_outbound_client(httpx.AsyncClient(follow_redirects=False)) as client:
+        async with pin_user_client(httpx.AsyncClient(follow_redirects=False)) as client:
             kwargs = {
                 "method": method,
                 "url": url,

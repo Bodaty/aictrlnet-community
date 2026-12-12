@@ -70,6 +70,7 @@ NODE_TYPE_RISK: Dict[str, float] = {
     "notification": 0.2,
     "dataTransform": 0.1,
     "condition": 0.1,
+    "previousRun": 0.1,  # reads this workflow's own previous run; changes nothing
     "approval": 0.0,
 }
 

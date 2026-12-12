@@ -133,13 +133,17 @@ async def test_checked_senders_are_pinned_too(monkeypatch):
     """Template import, notification webhooks and the declarative HTTP adapter were checked
     when called but connected wherever DNS then answered."""
     pinned = []
-    real = ssrf.pin_outbound_client
 
-    def spy(client):
-        pinned.append(client)
-        return real(client)
+    def spying(real):
+        def spy(client):
+            pinned.append(client)
+            return real(client)
+        return spy
 
-    monkeypatch.setattr(ssrf, "pin_outbound_client", spy)
+    # Notification webhooks pin with pin_user_client since G186 (12 Dec 2026): a recipient URL is a
+    # host a user typed, so a private host:port the operator listed is reachable.
+    monkeypatch.setattr(ssrf, "pin_outbound_client", spying(ssrf.pin_outbound_client))
+    monkeypatch.setattr(ssrf, "pin_user_client", spying(ssrf.pin_user_client))
 
     async def refuse(self, request, *args, **kwargs):
         raise httpx.ConnectError("no requests in this test")

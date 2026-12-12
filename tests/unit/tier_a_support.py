@@ -32,6 +32,7 @@ COMMUNITY_ALIASES = {
     "process", "contextTransformation", "agentDelegation", "hybrid",
     "platformIntegration", "ai_process", "data_source", "api_call",
     "openaiAdapter", "conditionNode", "postgresqlAdapter", "emailAdapter",
+    "previousRun",
 }
 # The general-purpose tuples in editions/business/src/nodes/edition_nodes.py.
 BUSINESS_ALIASES = COMMUNITY_ALIASES | {

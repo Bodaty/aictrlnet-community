@@ -12,10 +12,10 @@ from urllib.parse import urlencode
 
 
 def _adapter_validate_url(u):
-    """SSRF guard for user-supplied webhook target URLs (blocks internal/metadata,
-    re-resolves DNS). Returns the url; raises SSRFError if disallowed."""
-    from core.ssrf import validate_outbound_url
-    return validate_outbound_url(u)
+    """SSRF guard for user-supplied webhook target URLs: public, or a private host:port the
+    operator listed (re-resolves DNS). Returns the url; raises SSRFError if disallowed."""
+    from core.ssrf import validate_user_destination
+    return validate_user_destination(u)
 
 
 from adapters.base_adapter import BaseAdapter
@@ -45,15 +45,15 @@ class WebhookAdapter(BaseAdapter):
         # Security settings
         self.verify_ssl = config.credentials.get("verify_ssl", True)
         # SSRF: never auto-follow redirects — a 30x to an internal/metadata host
-        # would bypass the per-request validate_outbound_url check below.
+        # would bypass the per-request validate_user_destination check below.
         self.follow_redirects = False
     
     async def initialize(self) -> None:
         """Initialize the webhook adapter."""
         # Create HTTP client with configurable settings
         # IP-pinned: webhook target URLs are user-supplied.
-        from core.ssrf import pin_outbound_client
-        self.client = pin_outbound_client(httpx.AsyncClient(
+        from core.ssrf import pin_user_client
+        self.client = pin_user_client(httpx.AsyncClient(
             timeout=self.default_timeout,
             verify=self.verify_ssl,
             follow_redirects=self.follow_redirects,

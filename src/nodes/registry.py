@@ -9,7 +9,7 @@ from .implementations import (
     TaskNode, AdapterNode, DecisionNode, TransformNode,
     StartNode, EndNode, DataSourceNode,
     AIProcessNode, APICallNode, MCPNode, IAMNode,
-    NotificationNode, MCPClientNode, MCPServerNode,
+    NotificationNode, MCPClientNode, MCPServerNode, PreviousRunNode,
     PlatformIntegrationNode,
     FileProcessNode, DocGenerationNode, BrowserAutomationNode,
     ApprovalNode, PublicReplyNode, PublicEntryPurgeNode, PublicEntryReviewSampleNode,
@@ -46,6 +46,7 @@ class NodeRegistry:
         self.register_custom_node("mcp", MCPNode)
         self.register_custom_node("iam", IAMNode)
         self.register_custom_node("notification", NotificationNode)
+        self.register_custom_node("previousRun", PreviousRunNode)
         self.register_custom_node("publicReply", PublicReplyNode)
         self.register_custom_node("publicEntryPurge", PublicEntryPurgeNode)
         self.register_custom_node("publicEntryReviewSample", PublicEntryReviewSampleNode)
