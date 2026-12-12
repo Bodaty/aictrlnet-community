@@ -2,9 +2,9 @@
 
 **Effective Date:** May 1, 2026
 
-**Last Updated:** August 19, 2026
+**Last Updated:** December 11, 2026
 
-**Version:** 2.1
+**Version:** 2.2
 
 ---
 
@@ -214,7 +214,7 @@ The Service is offered in the following subscription tiers:
 
 #### 4.1.5 Enterprise Base
 
-- **Price:** Starting at $12,000 per month (contact sales@aictrlnet.com)
+- **Price:** Starting at $12,000 per month (contact support@bodaty.com)
 - **Features:** Everything in Business Scale, plus: multi-tenancy, SAML/SSO integration, federation support, GDPR and advanced compliance tooling, geographic data routing, advanced analytics, dedicated account manager, custom workflow development, white-label options, deploy-anywhere (sovereign / air-gapped / customer-controlled cloud)
 - **Support:** Priority support with dedicated account manager, phone support available, weekly customer success touchpoints
 - **SLA:** 99.9% uptime guarantee with financial credits
@@ -223,7 +223,7 @@ The Service is offered in the following subscription tiers:
 
 #### 4.1.6 Enterprise Premium
 
-- **Price:** Starting at $24,000 per month (contact sales@aictrlnet.com)
+- **Price:** Starting at $24,000 per month (contact support@bodaty.com)
 - **Features:** Everything in Enterprise Base, plus: full embedded team, daily availability, executive reviews, custom data residency, on-site audit rights
 - **Support:** Dedicated 24/7 priority support with named technical contacts
 - **SLA:** 99.95% uptime guarantee with enhanced financial credits
@@ -232,7 +232,7 @@ The Service is offered in the following subscription tiers:
 
 **Additional Implementation Services Hours.** When DWY Hours included with the Subscription tier are exhausted, Customer may purchase additional hours at $295 per hour, billed in 30-minute minimum increments per Section 12.4(f). Additional hours do not roll over.
 
-**Compliance instruments are not tier-bound.** Data Processing Agreements and Business Associate Agreements are governed by the regulatory relationship between the parties and by the deployment configuration, **not by the Subscription tier**. In particular, a HIPAA Business Associate Agreement is available for on-premises and dedicated deployments in which Protected Health Information is processed locally and is not disclosed to any third-party artificial-intelligence model provider, **including on Business-tier Subscriptions**. Protected Health Information must not be submitted to the multi-tenant hosted Service on any tier unless Bodaty has executed a Business Associate Agreement covering that deployment. Contact privacy@aictrlnet.com.
+**Compliance instruments are not tier-bound.** Data Processing Agreements and Business Associate Agreements are governed by the regulatory relationship between the parties and by the deployment configuration, **not by the Subscription tier**. In particular, a HIPAA Business Associate Agreement is available for on-premises and dedicated deployments in which Protected Health Information is processed locally and is not disclosed to any third-party artificial-intelligence model provider, **including on Business-tier Subscriptions**. Protected Health Information must not be submitted to the multi-tenant hosted Service on any tier unless Bodaty has executed a Business Associate Agreement covering that deployment. Contact support@bodaty.com.
 
 ### 4.2 Billing and Payment
 
@@ -351,7 +351,7 @@ You may not use AI capabilities within the Service to:
 
 ### 5.5 Reporting Violations
 
-If you become aware of any violations of this Acceptable Use Policy, please report them to legal@aictrlnet.com.
+If you become aware of any violations of this Acceptable Use Policy, please report them to support@bodaty.com.
 
 ---
 
@@ -651,7 +651,7 @@ Our collection, use, and disclosure of Personal Data is governed by our Privacy 
 - Ensuring the security of systems and networks you use to access the Service
 - Properly configuring security features available in your subscription tier
 
-**(b)** You must promptly notify us of any suspected security incidents at security@aictrlnet.com.
+**(b)** You must promptly notify us of any suspected security incidents at support@bodaty.com.
 
 ### 11.3 Security Assessments
 
@@ -769,7 +769,7 @@ This Section 12.10 represents Bodaty's deliberate commitment to customer indepen
 **(b) Data Export.** During the Subscription Term, Bodaty shall make available to Customer:
 - (i) **Workflow templates** created or modified by Customer, exportable in JSON, YAML, or BPMN format via the Workflow Templates API (Business and Enterprise editions);
 - (ii) **Audit logs, execution history, and compliance reports** accessible via the Service's REST APIs in JSON format; programmatic export to CSV is available for analytics and compliance check results;
-- (iii) **Other Customer Content** available upon written request to legal@aictrlnet.com, which Bodaty will make commercially reasonable efforts to fulfill within thirty (30) days in a mutually acceptable format.
+- (iii) **Other Customer Content** available upon written request to support@bodaty.com, which Bodaty will make commercially reasonable efforts to fulfill within thirty (30) days in a mutually acceptable format.
 
 Customer is responsible for periodically exporting any data required for continuity. **Bodaty does not warrant any post-termination access window** beyond any grace period available under Section 4 (Subscription Plans and Payment Terms). Customers requiring guaranteed post-termination access should ensure their export practices and contractual addenda reflect this.
 
@@ -1053,7 +1053,7 @@ Section 16.1A does not apply to, and Bodaty has no defense or indemnification ob
 
 **(e) Immediate Effect for Specific Categories.** Changes to legal-compliance, security, Acceptable Use Policy, or AI-safety provisions may take effect immediately when required by applicable law or to address a security or safety risk; such changes will be documented in the Document History at the end of these Terms.
 
-**(f) Version Tracking.** Bodaty maintains a version history at the end of these Terms summarizing each material change. Prior versions are available on request to legal@aictrlnet.com.
+**(f) Version Tracking.** Bodaty maintains a version history at the end of these Terms summarizing each material change. Prior versions are available on request to support@bodaty.com.
 
 ### 18.2 Acceptance of Changes
 
@@ -1079,7 +1079,7 @@ These Terms are governed by the laws of the **State of Illinois**, United States
 
 ### 19.2 Informal Resolution
 
-**(a)** Before initiating formal dispute resolution, you agree to contact us at legal@aictrlnet.com to attempt to resolve the dispute informally.
+**(a)** Before initiating formal dispute resolution, you agree to contact us at support@bodaty.com to attempt to resolve the dispute informally.
 
 **(b)** We will attempt to resolve disputes within 60 days of receiving notice.
 
@@ -1175,7 +1175,7 @@ Bodaty LLC
 Attn: Legal Department
 200 E. 5th Ave., Suite 121DE
 Naperville, IL 60563
-legal@aictrlnet.com
+support@bodaty.com
 
 **(b)** Notices to you will be sent to the email address associated with your Account.
 
@@ -1199,20 +1199,8 @@ If you have questions about these Terms, please contact us:
 200 E. 5th Ave., Suite 121DE
 Naperville, IL 60563
 
-**General Inquiries:**
-Email: contact@aictrlnet.com
-
-**Legal Department:**
-Email: legal@aictrlnet.com
-
-**Sales:**
-Email: sales@aictrlnet.com
-
-**Support:**
-Email: support@aictrlnet.com
-
-**Privacy Inquiries:**
-Email: privacy@aictrlnet.com
+**General, legal, sales, support and privacy inquiries:**
+Email: support@bodaty.com
 
 ---
 
@@ -1224,6 +1212,7 @@ Email: privacy@aictrlnet.com
 | 2.0 | May 1, 2026 | Entity correction (Bodaty Technologies, Inc. → Bodaty LLC); governing law changed from Delaware to Illinois (Cook County / Chicago); pricing table refreshed with current Business and Enterprise tier ladder; new Section 12 (Implementation Services / DWY) added; renumbered former Sections 12-21 to 13-22; AI-era updates to Section 6 (model deprecation 6.6, hallucination disclaimer 6.7, autonomous action liability 6.8, EU AI Act cooperation 6.9); new Output IP Indemnification (Section 16.1A/B, Microsoft CCC-style, Business Scale + Enterprise only); new HITL bypass carve-out (Section 15.3(f)); Foundation Model Provider disclosure (Section 9.5). |
 
 | 2.1 | August 19, 2026 | Compliance instruments decoupled from Subscription tier: Section 4.1 now states that DPAs and HIPAA Business Associate Agreements follow the regulatory relationship and deployment configuration rather than the tier, and that a BAA is available for on-premises and dedicated deployments processing PHI locally — including on Business tiers. "HIPAA-ready" removed from the Enterprise Base feature list, where it had implied HIPAA was an Enterprise-only capability. |
+| 2.2 | December 11, 2026 | Contact addresses: every inquiry, notice and request in these Terms (general, legal, sales, support, privacy and security) now goes to support@bodaty.com. No other change. |
 
 ---
 

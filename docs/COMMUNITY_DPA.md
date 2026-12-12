@@ -2,7 +2,7 @@
 
 ## AICtrlNet / HitLai Platform — Community Edition (Free, Click-Through)
 
-**Version:** 1.0
+**Version:** 1.1
 **Effective Date:** The date Customer creates a free Community-edition account on a Bodaty-operated instance, or first uses a Bodaty-operated Community service, whichever is earlier.
 **Document ID:** DPA-COMM-2026-001
 **Document URL:** [aictrlnet.com/legal/community-dpa](https://aictrlnet.com/legal/community-dpa)
@@ -31,7 +31,7 @@ An Illinois Limited Liability Company
 200 E. 5th Ave., Suite 121DE
 Naperville, IL 60563
 United States
-Email: privacy@aictrlnet.com
+Email: support@bodaty.com
 
 AND
 
@@ -89,7 +89,7 @@ Processor shall:
 
 **(d) Sub-processors.** Engage Sub-processors only under general written authorization, which Customer hereby provides, and only where Processor has imposed by contract data-protection obligations substantially similar to those in this DPA. The current list of Sub-processors is maintained at [aictrlnet.com/legal/sub-processors](https://aictrlnet.com/legal/sub-processors). Processor shall provide Customer with at least **thirty (30) days' prior notice** of new Sub-processors (and at least **fifteen (15) days' prior notice** for new AI Sub-Processors, given the higher cadence of change in the AI vendor ecosystem). Customer may object on reasonable data-protection grounds within fifteen (15) days; if the objection cannot be resolved, Customer's sole remedy is to stop using the Bodaty-Operated Community Service.
 
-**(e) Data Subject Rights.** Taking into account the nature of the Processing, assist Customer by appropriate technical and organizational measures (insofar as possible) in responding to Data Subject requests under Data Protection Laws. The Services provide self-service account export and deletion controls that satisfy the most common requests; for assistance beyond the self-service controls, Customer may contact privacy@aictrlnet.com, and Processor will provide reasonable assistance at no additional charge. Excessive, repetitive, or manifestly unfounded requests may incur reasonable administrative fees.
+**(e) Data Subject Rights.** Taking into account the nature of the Processing, assist Customer by appropriate technical and organizational measures (insofar as possible) in responding to Data Subject requests under Data Protection Laws. The Services provide self-service account export and deletion controls that satisfy the most common requests; for assistance beyond the self-service controls, Customer may contact support@bodaty.com, and Processor will provide reasonable assistance at no additional charge. Excessive, repetitive, or manifestly unfounded requests may incur reasonable administrative fees.
 
 **(f) Assistance with Articles 32-36.** Assist Customer in ensuring compliance with the obligations pursuant to Articles 32-36 of the GDPR (security, breach notification, DPIA, prior consultation), taking into account the nature of the Processing and the information available to Processor. Given the lightweight free-tier scope, assistance is limited to making available this DPA, Annex A (Description of Processing), and the published statement of Technical and Organizational Measures (Section 3(c) above).
 
@@ -153,7 +153,7 @@ This DPA becomes effective on the Effective Date and remains in effect until Cus
 
 **Governing law.** This DPA is governed by the laws of the State of Illinois, USA, provided that (a) where the GDPR applies, the governing law shall not affect Data Subjects' rights to bring claims in the Member State of their habitual residence; and (b) disputes regarding data-protection compliance may be referred to the competent Supervisory Authority.
 
-**Notices.** Notices to Processor shall be sent to privacy@aictrlnet.com or to Bodaty LLC, 200 E. 5th Ave., Suite 121DE, Naperville, IL 60563, USA. Notices to Customer shall be sent to the email address associated with Customer's Bodaty account.
+**Notices.** Notices to Processor shall be sent to support@bodaty.com or to Bodaty LLC, 200 E. 5th Ave., Suite 121DE, Naperville, IL 60563, USA. Notices to Customer shall be sent to the email address associated with Customer's Bodaty account.
 
 **Severability.** If any provision is held invalid, illegal, or unenforceable, the remaining provisions shall continue in full force and effect.
 
@@ -208,13 +208,13 @@ As set forth in Section 3(c) of this DPA.
 
 ---
 
-**Document Version:** 1.0
-**Last Updated:** May 29, 2026
+**Document Version:** 1.1
+**Last Updated:** December 11, 2026
 **Next Review Date:** 12 months from Effective Date
 
 ---
 
-*This Community-tier free-edition click-through DPA has been prepared in accordance with GDPR Article 28 minimum requirements. For more comprehensive contractual commitments, upgrade to the Business or Enterprise edition. For questions, contact privacy@aictrlnet.com.*
+*This Community-tier free-edition click-through DPA has been prepared in accordance with GDPR Article 28 minimum requirements. For more comprehensive contractual commitments, upgrade to the Business or Enterprise edition. For questions, contact support@bodaty.com.*
 
 ---
 

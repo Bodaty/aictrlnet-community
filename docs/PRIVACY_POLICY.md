@@ -1,14 +1,14 @@
 # AICtrlNet / HitLai Privacy Policy
 
 **Effective Date:** May 1, 2026
-**Last Updated:** August 19, 2026
-**Version:** 2.1
+**Last Updated:** December 11, 2026
+**Version:** 2.2
 
 ---
 
 ## Introduction
 
-This Privacy Policy describes how **Bodaty LLC, an Illinois limited liability company** ("Bodaty," "we," "us," or "our") collects, uses, shares, and protects information when you use the AICtrlNet platform and HitLai user interface (collectively, the "Service" or "Platform").
+This Privacy Policy describes how **Bodaty LLC, an Illinois limited liability company** ("Bodaty," "we," "us," or "our") collects, uses, shares, and protects information when you use the AICtrlNet platform and HitLai user interface (collectively, the "Service" or "Platform"). It also covers information you give us through forms and no-charge online tools on our websites, including hitlai.net and aictrlnet.com, even if you never open an account (see Section 1.7).
 
 AICtrlNet is an AI workflow orchestration and governance platform that enables organizations to build, deploy, and manage AI-powered automation workflows. HitLai is the user interface for accessing AICtrlNet across all editions (Community, Business, and Enterprise).
 
@@ -105,6 +105,41 @@ We may receive information from:
 - **Integration Partners:** When you connect third-party services, we receive data necessary for the integration to function.
 - **Business Partners:** For Business and Enterprise customers, we may receive information from resellers or partners.
 
+### 1.7 Website Forms and No-Charge Online Tools
+
+You do not need an account to use the forms and no-charge online tools on our websites, including hitlai.net and aictrlnet.com. One example is the Instant Quantum & AI Readiness Check. When you use one, we collect:
+
+| Data Type | Examples | Purpose |
+|-----------|----------|---------|
+| What you enter | Your name, email address, and the website or domain you ask about | To run the tool, email you a copy of the answer, and follow up with you about our services |
+| The answer | The tool's result, for example "Gap found" or "No gap found in this quick check" | To send you the result and to follow up about it |
+| Abuse prevention | A security check from Cloudflare Turnstile, which sends Cloudflare a check token and your IP address when you submit. Daily-limit counters keyed by a one-way scrambled (salted hash) form of your network address, email address and the domain checked, never the address itself | To tell people from automated programs and apply daily limits. The counters are deleted after 2 days; only totals that identify no one are kept longer |
+
+**Checks of your domain.** A no-charge check reads only what the website or domain shows the public, such as its encryption settings and public DNS records. It does not log in or scan for vulnerabilities. Its terms say exactly what it reads; for the Instant Quantum & AI Readiness Check, see https://hitlai.net/quantum-check/terms/.
+
+**Where it is kept.** Your lead is kept in two places:
+- the lead store that receives every form on our websites, hosted on Google Cloud;
+- our own marketing records, which hold:
+  - a contact record (your name, email address, and company if you gave it);
+  - a record of each form or tool you used (which one, when, the domain you asked about and its result).
+
+**Emails.** When you use a no-charge tool, it shows its answer on the page, and the first email we send is only a link to confirm your email address. Only if you confirm do we email you a copy of the result and follow up with you about our services. Every email about it, including the confirmation email, has an unsubscribe link and a link to delete your data, and none of them tracks opens or clicks. If you unsubscribe, we send you no more marketing or follow-up emails. We keep only what we need to honor your choice, as a marketing consent record (Section 4.1), including a coded marker of your address (not the address itself) so a later form, payment or check doesn't add you back by mistake.
+
+**How long we keep it.**
+- The tool's working copy of what you entered is deleted within 24 hours.
+- If you don't confirm your email address within 7 days, your name, email address, the domain you asked about and the result are deleted.
+- If you confirm, they are kept for 12 months after your last use of a tool or our last contact with you.
+- After that, they are deleted from both places.
+
+**Deleting it sooner.** You can delete your data sooner in any of these ways:
+- use the delete link in any result or follow-up email;
+- write to support@bodaty.com;
+- reply to any of our emails.
+
+Either way, we delete your lead from both places and confirm the deletion in writing. When you use the delete link, the confirmation email is sent before your address is erased. We keep a record that the deletion happened for up to 30 days, and a coded marker of your address (not the address itself) so we don't add you back by mistake. If you also bought something from us, we keep payment records as the law requires (Section 4.1, Billing Records), without anything linking them to your marketing history.
+
+**What we don't do.** We do not sell this information, publish anyone's results, or name the businesses we check.
+
 ---
 
 ## 2. How We Use Your Information
@@ -153,7 +188,7 @@ See [Section 12: AI-Specific Privacy Considerations](#12-ai-specific-privacy-con
 
 ## 3. Information Sharing and Disclosure
 
-We do not sell your personal information. We share information only in the following circumstances:
+We do not sell your personal information. Apart from the website measurement and advertising tools that Section 8.7 describes, we share information only in the following circumstances:
 
 ### 3.1 With Your Consent
 
@@ -171,7 +206,7 @@ We engage trusted third-party service providers to perform functions on our beha
 | Cloud Infrastructure | Hosting, storage, computing | All service data (encrypted) |
 | Payment Processors | Subscription billing | Billing and payment information |
 | Email Services | Transactional and marketing emails | Email addresses, names |
-| Analytics Providers | Usage analytics | Aggregated, anonymized usage data |
+| Analytics Providers | Usage analytics | Aggregated, anonymized usage data from the Service (for our website pages, see Section 8.7) |
 | Security Services | Threat detection, DDoS protection | Access logs, security events |
 | Customer Support | Help desk, ticketing | Support communications |
 
@@ -234,6 +269,7 @@ We retain your information for as long as necessary to provide our Service and f
 | **Support Communications** | 3 years after resolution | Quality assurance |
 | **Analytics Data** | 26 months (aggregated) | Product improvement |
 | **Marketing Consent Records** | Duration of consent + 3 years | Legal compliance |
+| **Website Form and Tool Leads** (Section 1.7) | Working copy: deleted within 24 hours. Unconfirmed email address: deleted after 7 days. Confirmed lead record: 12 months after your last use of a tool or our last contact with you | Service provision and follow-up |
 
 ### 4.2 Deletion and Anonymization
 
@@ -263,19 +299,19 @@ You can request a copy of your personal data, including:
 - Workflow data you have created
 - Data we have collected about you
 
-**How to exercise:** Email privacy@aictrlnet.com or use the "Download My Data" feature in account settings.
+**How to exercise:** Email support@bodaty.com or use the "Download My Data" feature in account settings.
 
 ### 5.2 Right to Correction
 
 You can update or correct inaccurate personal information:
 - Profile information can be updated directly in your account settings
-- For other corrections, contact privacy@aictrlnet.com
+- For other corrections, contact support@bodaty.com
 
 ### 5.3 Right to Deletion
 
 You can request deletion of your personal data:
 - Delete your account through account settings
-- Request deletion of specific data via privacy@aictrlnet.com
+- Request deletion of specific data via support@bodaty.com
 - Note: Some data may be retained for legal or security purposes
 
 **Processing time:** Deletion requests are processed within 30 days.
@@ -287,7 +323,7 @@ You can export your data in a structured, commonly used format:
 - Account information (JSON)
 - Execution history (CSV)
 
-**How to exercise:** Use the "Export Data" feature or contact privacy@aictrlnet.com.
+**How to exercise:** Use the "Export Data" feature or contact support@bodaty.com.
 
 ### 5.5 Right to Opt-Out
 
@@ -351,10 +387,10 @@ Bodaty LLC
 200 E. 5th Ave., Suite 121DE
 Naperville, IL 60563
 United States
-Email: privacy@aictrlnet.com
+Email: support@bodaty.com
 
 **Data Protection Officer:**
-Email: dpo@aictrlnet.com
+Email: support@bodaty.com
 
 **EU Representative (Article 27 GDPR):** Bodaty does not currently target the Services to data subjects in the European Economic Area within the meaning of GDPR Article 3(2). Prior to onboarding any EU-based Customer or otherwise targeting Services to EU data subjects, Bodaty will designate an EU Article 27 representative (such as VeraSafe or EDPO) and update this Section 6.4 with the representative's name and contact details.
 
@@ -382,16 +418,16 @@ We have collected the following categories of personal information in the past 1
 
 | Category | Examples | Collected | Sold | Shared for Cross-Context Advertising |
 |----------|----------|-----------|------|--------------------------------------|
-| Identifiers | Name, email, IP address | Yes | No | No |
+| Identifiers | Name, email, IP address | Yes | No | Yes: cookie and device identifiers and IP address from visits to our website pages, through the Meta pixel (Section 8.7). Not names or email addresses |
 | Customer Records | Payment information, account data | Yes | No | No |
 | Commercial Information | Subscription history, usage records | Yes | No | No |
-| Internet Activity | Browsing history, interactions | Yes | No | No |
+| Internet Activity | Browsing history, interactions | Yes | No | Yes: pages viewed on our website, the link or campaign that brought you, and clicks on buy buttons, through the Meta pixel (Section 8.7). Not the contents of forms |
 | Geolocation Data | Approximate location from IP | Yes | No | No |
 | Professional Information | Job title, company name | Yes | No | No |
 | Inferences | Preferences, behavior patterns | Yes | No | No |
 | Sensitive Personal Information | Account credentials | Yes | No | No |
 
-**We do not sell personal information and have not sold personal information in the past 12 months.**
+**We do not sell personal information and have not sold personal information in the past 12 months.** We share website visit data with Meta for cross-context behavioral advertising, as Section 8.7 describes. You can opt out of that sharing as Section 7.6 describes.
 
 ### 7.2 Your California Privacy Rights
 
@@ -401,7 +437,7 @@ We have collected the following categories of personal information in the past 1
 
 - **Right to Correct:** You have the right to request correction of inaccurate personal information.
 
-- **Right to Opt-Out of Sale/Sharing:** Although we do not sell or share personal information for cross-context behavioral advertising, you may submit an opt-out request.
+- **Right to Opt-Out of Sale/Sharing:** We do not sell personal information. You can opt out of our sharing website visit data for cross-context behavioral advertising, as Section 7.6 describes.
 
 - **Right to Limit Use of Sensitive Information:** You may limit our use of sensitive personal information to purposes necessary to provide the Service.
 
@@ -410,7 +446,7 @@ We have collected the following categories of personal information in the past 1
 ### 7.3 Exercising Your Rights
 
 To exercise your rights:
-- Email: privacy@aictrlnet.com
+- Email: support@bodaty.com
 - Use the "Privacy Settings" in your account
 - Submit a request through our website
 
@@ -438,9 +474,15 @@ These ADMT-specific rights are in addition to, and do not replace, the general C
 
 ### 7.6 Do Not Sell or Share My Personal Information
 
-We do not sell personal information. We do not share personal information for cross-context behavioral advertising. However, if you wish to record your preference, you may:
-- Email: privacy@aictrlnet.com with subject "Do Not Sell or Share"
-- Enable "Limit the Use of My Sensitive Personal Information" in account settings
+We do not sell personal information. When you visit our website pages, the Meta pixel sends Meta website visit data (cookie and device identifiers, IP address, pages viewed, the link or campaign that brought you, and clicks on buy buttons) so we can measure our ads and show them to people who have visited our pages. This is sharing for cross-context behavioral advertising. It does not include your name, email address or anything you type into a form.
+
+To opt out of this sharing:
+- Use the "Your privacy choices" link at the bottom of our website pages. Your browser remembers the choice, and our pages then load neither Google Analytics nor the Meta pixel.
+- Turn on Global Privacy Control in your browser. We treat the signal as an opt-out, and our pages load neither tool.
+
+The opt-out is stored in the browser you use. If you clear that browser's data, or use another browser or device, set it again there. For questions, email support@bodaty.com with the subject "Do Not Sell or Share".
+
+To limit our use of sensitive personal information, enable "Limit the Use of My Sensitive Personal Information" in account settings.
 
 ### 7.6 California "Shine the Light"
 
@@ -504,6 +546,16 @@ In addition to cookies, we may use:
 - **Session Storage:** For temporary state management
 - **Pixel Tags:** For email delivery confirmation (in transactional emails)
 
+### 8.7 Our Websites (hitlai.net)
+
+Sections 8.3 to 8.5 describe the Service. Our public web pages, including hitlai.net, work differently:
+- **What they use.** They use Google Analytics 4 and the Meta pixel, which set cookies. Google Analytics measures visits. The Meta pixel measures our ads and lets us show our ads on Meta's services to people who have visited our pages. This is sharing for cross-context behavioral advertising (Section 7.6). Meta also uses this data under its own terms and privacy policy.
+- **What these tools receive.** They receive cookie and device identifiers, your IP address, the pages you view, the link or campaign that brought you, clicks on buy buttons, and the fact that a form was submitted.
+- **What they don't receive.** Google and Meta receive no name, email address or other text you type into a form.
+- **Your choices.** If your browser sends a Global Privacy Control or Do Not Track signal, or you have opted out with the "Your privacy choices" link at the bottom of our website pages, these pages load neither tool. They do not show a cookie banner.
+
+To opt out, use the "Your privacy choices" link at the bottom of our website pages or turn on Global Privacy Control in your browser. You can also block or delete cookies in your browser settings, or use Google's Analytics opt-out browser add-on (https://tools.google.com/dlpage/gaoptout). Your Meta account's ad settings control how Meta uses website activity for ads.
+
 ---
 
 ## 9. International Data Transfers
@@ -551,7 +603,7 @@ Enterprise customers may have options to:
 
 - We do not knowingly collect personal information from children under 13.
 - If we learn that we have collected information from a child under 13, we will delete it promptly.
-- If you believe we have collected information from a child under 13, please contact us immediately at privacy@aictrlnet.com.
+- If you believe we have collected information from a child under 13, please contact us immediately at support@bodaty.com.
 
 ### 10.2 Users Between 13 and 18
 
@@ -617,7 +669,7 @@ We implement comprehensive security measures to protect your data:
 We operate the following compliance programs:
 - **GDPR compliance program** — active, including DPA availability for Business and Enterprise customers
 - **CCPA / CPRA compliance program** — active, including ADMT risk assessments for in-scope automated decision-making
-- **HIPAA** — Bodaty executes a Business Associate Agreement where Bodaty acts as a business associate, and a BAA is required before Bodaty Processes any Protected Health Information. **Eligibility is determined by deployment configuration, not by subscription tier.** A BAA is available for on-premises and dedicated deployments in which Protected Health Information is processed locally and is not disclosed to any third-party artificial-intelligence model provider. Protected Health Information must not be submitted to the multi-tenant hosted Service on any tier unless Bodaty has executed a BAA covering that deployment. Contact privacy@aictrlnet.com.
+- **HIPAA** — Bodaty executes a Business Associate Agreement where Bodaty acts as a business associate, and a BAA is required before Bodaty Processes any Protected Health Information. **Eligibility is determined by deployment configuration, not by subscription tier.** A BAA is available for on-premises and dedicated deployments in which Protected Health Information is processed locally and is not disclosed to any third-party artificial-intelligence model provider. Protected Health Information must not be submitted to the multi-tenant hosted Service on any tier unless Bodaty has executed a BAA covering that deployment. Contact support@bodaty.com.
 - **NIST AI Risk Management Framework alignment** — operational roadmap; full attestation contingent on third-party assessment
 - **ISO 42001 (AI Management Systems) alignment** — operational roadmap; full attestation contingent on third-party assessment
 - **SOC 2 Type II audit** — engagement scoped; certification target is a future date and is not yet attested. Bodaty does not represent SOC 2 Type II compliance until a final report is issued.
@@ -633,7 +685,7 @@ In the event of a security incident affecting your data:
 ### 11.6 Reporting Security Issues
 
 If you discover a security vulnerability:
-- Email: security@aictrlnet.com
+- Email: support@bodaty.com
 - We operate a responsible disclosure program
 - Do not publicly disclose vulnerabilities before we address them
 
@@ -780,7 +832,7 @@ When connecting via OAuth, we request only necessary permissions:
 
 For questions, concerns, or requests related to this Privacy Policy:
 
-**Email:** privacy@aictrlnet.com
+**Email:** support@bodaty.com
 **Subject Line:** Include "Privacy Inquiry" for faster routing
 
 **Mailing Address:**
@@ -788,13 +840,13 @@ Bodaty LLC
 Attn: Privacy Team
 200 E. 5th Ave., Suite 121DE
 Naperville, IL 60563
-Email: privacy@aictrlnet.com
+Email: support@bodaty.com
 
 ### 14.2 Data Protection Officer
 
 For GDPR-related matters or to contact our Data Protection Officer:
 
-**Email:** dpo@aictrlnet.com
+**Email:** support@bodaty.com
 
 ### 14.3 Response Time
 
@@ -836,7 +888,7 @@ After receiving notice of material changes:
 
 ### 15.3 Version History
 
-We maintain a version history of this Privacy Policy. Previous versions are available upon request by emailing privacy@aictrlnet.com.
+We maintain a version history of this Privacy Policy. Previous versions are available upon request by emailing support@bodaty.com.
 
 ---
 
@@ -862,7 +914,7 @@ Enterprise customers receive:
 
 If you are a HIPAA covered entity or business associate, a Business Associate Agreement with Bodaty is required before Bodaty processes any Protected Health Information on your behalf.
 
-**BAA availability follows your deployment configuration, not your subscription tier.** A BAA is available for on-premises and dedicated deployments in which Protected Health Information is processed locally and is not disclosed to any third-party AI model provider — including on Business-tier subscriptions. Protected Health Information must not be submitted to the multi-tenant hosted Service on any tier unless a BAA covering that deployment has been executed. See Section 11.4, and contact privacy@aictrlnet.com to begin.
+**BAA availability follows your deployment configuration, not your subscription tier.** A BAA is available for on-premises and dedicated deployments in which Protected Health Information is processed locally and is not disclosed to any third-party AI model provider — including on Business-tier subscriptions. Protected Health Information must not be submitted to the multi-tenant hosted Service on any tier unless a BAA covering that deployment has been executed. See Section 11.4, and contact support@bodaty.com to begin.
 
 ### For Open Source Users
 
@@ -897,7 +949,7 @@ If you self-host AICtrlNet Community Edition:
 | Delete your data | Yes | Yes | Yes |
 | Export your data | Yes | Yes | Yes |
 | Opt-out of marketing | Yes | Yes | Yes |
-| Opt-out of sale | N/A | N/A | Yes (we don't sell) |
+| Opt-out of sale or sharing | N/A | N/A | Yes (we don't sell; opt out of sharing as Section 7.6 describes) |
 | Restrict processing | Limited | Yes | Limited |
 | Object to processing | Limited | Yes | Limited |
 | Withdraw consent | Yes | Yes | Yes |
@@ -908,7 +960,7 @@ If you self-host AICtrlNet Community Edition:
 
 *This Privacy Policy is effective as of May 1, 2026.*
 
-*Bodaty LLC | 200 E. 5th Ave., Suite 121DE, Naperville, IL 60563 | privacy@aictrlnet.com*
+*Bodaty LLC | 200 E. 5th Ave., Suite 121DE, Naperville, IL 60563 | support@bodaty.com*
 
 ---
 
