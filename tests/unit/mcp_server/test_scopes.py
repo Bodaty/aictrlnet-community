@@ -102,3 +102,32 @@ def test_legacy_map_keys_cover_historical_scopes():
     # If we ever retire a legacy scope, the migration must move first.
     assert "read:all" in LEGACY_SCOPE_MAP
     assert "write:all" in LEGACY_SCOPE_MAP
+
+
+# ---------------------------------------------------------------------------
+# What a token is granted when its client asks for nothing (12 Dec 2026)
+# ---------------------------------------------------------------------------
+
+def test_the_default_token_set_is_reads_without_admin_or_personal_data():
+    from mcp_server.scopes import DEFAULT_TOKEN_SCOPES, READ, SCOPE_GROUPS
+
+    assert DEFAULT_TOKEN_SCOPES <= READ
+    assert "read:workflows" in DEFAULT_TOKEN_SCOPES
+    assert not {s for s in DEFAULT_TOKEN_SCOPES if SCOPE_GROUPS.get(s) == "admin"}
+    assert not DEFAULT_TOKEN_SCOPES & {"read:audit", "read:files", "read:conversations", "read:memory"}
+
+
+def test_normalize_drops_unknown_scopes_and_expands_legacy():
+    from mcp_server.scopes import READ, normalize_requested_scopes
+
+    assert normalize_requested_scopes(["bogus", "read:workflows", "read:workflows", "openid"]) == ["read:workflows"]
+    assert set(normalize_requested_scopes(["read:all"])) == set(READ)
+    assert normalize_requested_scopes(None) == []
+
+
+def test_requested_or_default_scopes():
+    from mcp_server.scopes import DEFAULT_TOKEN_SCOPES, requested_or_default_scopes
+
+    assert set(requested_or_default_scopes("")) == DEFAULT_TOKEN_SCOPES
+    assert set(requested_or_default_scopes("openid profile")) == DEFAULT_TOKEN_SCOPES
+    assert requested_or_default_scopes("write:workflows bogus") == ["write:workflows"]

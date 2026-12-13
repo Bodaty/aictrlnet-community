@@ -118,6 +118,8 @@ async def handle_mcp_request(
     caller = mcp_caller(current_user)
     user_id = caller.user_id or "anonymous"
     api_key = getattr(request.state, "api_key", None)
+    # An OAuth2 token's grant, recorded by get_current_user; None for a key or a session.
+    token_scopes = getattr(request.state, "oauth2_scopes", None) if api_key is None else None
     tenant_id = get_current_tenant_id()
 
     handler = MCPProtocolHandler(
@@ -127,6 +129,7 @@ async def handle_mcp_request(
         api_key=api_key,
         tenant_id=tenant_id,
         caller=caller,
+        token_scopes=token_scopes,
     )
 
     # JSON-RPC 2.0 batch support — array of requests

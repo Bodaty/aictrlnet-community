@@ -23,6 +23,8 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .plan_gate import PlanService, TOOL_MIN_PLAN
+from .scopes import scopes_satisfy
+from .tools import TOOL_SCOPES
 from .tool_executor import (
     AGPBlockedError,
     ComplianceError,
@@ -91,8 +93,10 @@ class MCPProtocolHandler:
         api_key: Optional[Any] = None,
         tenant_id: Optional[str] = None,
         caller: Optional[Any] = None,
+        token_scopes: Optional[List[str]] = None,
     ):
         self.tools_registry = tools_registry
+        self.token_scopes = token_scopes
         self.db = db
         self.user_id = user_id
         self.api_key = api_key
@@ -174,8 +178,19 @@ class MCPProtocolHandler:
         current_plan = await self.plan_service.get_effective_edition(self.tenant_id)
         current_rank = _TIER_RANK.get(current_plan, 0)
 
+        # A key or OAuth2 token sees only the tools its scopes let it call (execute_tool
+        # refuses the rest); a signed-in session sees every tool its plan allows.
+        if self.api_key is not None:
+            granted = getattr(self.api_key, "scopes", []) or []
+        else:
+            granted = self.token_scopes
+
         tools = []
         for t in self.tools_registry:
+            if granted is not None:
+                needed = TOOL_SCOPES.get(t["name"])
+                if not needed or not scopes_satisfy(granted, needed):
+                    continue
             required = TOOL_MIN_PLAN.get(t["name"], "community")
             if _TIER_RANK.get(required, 0) <= current_rank:
                 tools.append(
@@ -221,6 +236,7 @@ class MCPProtocolHandler:
                 tenant_id=self.tenant_id,
                 plan_service=self.plan_service,
                 caller=self.caller,
+                token_scopes=self.token_scopes,
             )
             return _jsonrpc_result(msg_id, {
                 "content": [{"type": "text", "text": json.dumps(result, default=str)}],

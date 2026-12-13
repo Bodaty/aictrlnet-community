@@ -158,6 +158,7 @@ async def execute_tool(
     tenant_id: Optional[str] = None,
     plan_service: Optional[PlanService] = None,
     caller: Optional[Any] = None,
+    token_scopes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Execute an MCP tool through the full pipeline.
 
@@ -189,21 +190,30 @@ async def execute_tool(
             raise
 
         # 2. Scope check. JWT users are not scope-limited; tenant isolation is enforced in
-        #    each handler and by RLS. A key's scopes can only narrow what its user may do.
+        #    each handler and by RLS. A key's or OAuth2 token's scopes can only narrow what
+        #    its user may do (``token_scopes`` is the token's grant, from get_current_user).
+        #    A tool that declares no scope is closed to keys and tokens.
+        granted, auth_type, kind = None, None, None
         if api_key is not None:
-            required = TOOL_SCOPES.get(tool_name, [])
-            granted = getattr(api_key, "scopes", []) or []
-            if required and not scopes_satisfy(granted, required):
+            granted, auth_type, kind = getattr(api_key, "scopes", []) or [], "api_key", "API key"
+        elif token_scopes is not None:
+            granted, auth_type, kind = list(token_scopes), "oauth2", "OAuth2 token"
+        if granted is not None:
+            required = TOOL_SCOPES.get(tool_name)
+            if not required:
+                status = "scope_denied"
+                raise ScopeError(f"{tool_name} declares no scope, so an {kind} can't call it")
+            if not scopes_satisfy(granted, required):
                 missing = [s for s in required if not scopes_satisfy(granted, [s])]
                 observability.record_scope_denied(
                     tool=tool_name,
-                    auth_type="api_key",
+                    auth_type=auth_type,
                     missing=missing,
                     tenant_id=tenant_id,
                 )
                 status = "scope_denied"
                 raise ScopeError(
-                    f"API key missing required scope(s) for {tool_name}: {missing}"
+                    f"{kind} missing required scope(s) for {tool_name}: {missing}"
                 )
 
         # 3. Enterprise compliance check

@@ -323,3 +323,102 @@ async def test_metrics_emitted_on_plan_denial(monkeypatch):
             plan_service=svc,
         )
     assert calls[-1] == ("check_compliance", "plan_denied")
+
+
+# ---------------------------------------------------------------------------
+# OAuth2 tokens and tools with no declared scope (12 Dec 2026)
+#
+# Before: only an API key was scope-checked. An OAuth2 token (an MCP client that
+# registered dynamically and got consent) passed every tool whatever it carried, and a
+# tool with no TOOL_SCOPES entry passed for any key.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_an_oauth2_token_missing_the_tools_scope_is_refused():
+    with pytest.raises(ScopeError, match="OAuth2 token missing"):
+        await execute_tool(
+            tool_name="evaluate_policy",
+            arguments={"policy_id": "p1", "content": "x"},
+            db=_StubSession(), user_id="u1", tenant_id="t1",
+            plan_service=_FakePlanService("business"),
+            token_scopes=["read:workflows"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_oauth2_token_with_no_scopes_is_refused():
+    with pytest.raises(ScopeError):
+        await execute_tool(
+            tool_name="list_workflows", arguments={},
+            db=_StubSession(), user_id="u1", tenant_id="t1",
+            plan_service=_FakePlanService("business"),
+            token_scopes=[],
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_oauth2_token_holding_the_tools_scope_may_call_it():
+    out = await execute_tool(
+        tool_name="evaluate_policy",
+        arguments={"policy_id": "p1", "content": "x"},
+        db=_StubSession(), user_id="u1", tenant_id="t1",
+        plan_service=_FakePlanService("business"),
+        token_scopes=["read:policies"],
+    )
+    assert out["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_declares_no_scope_is_closed_to_keys_and_tokens(monkeypatch):
+    async def _ok(args, db, user_id):
+        return {"ok": True}
+    monkeypatch.setitem(tool_executor.TOOL_HANDLERS, "unlisted_tool", _ok)
+    monkeypatch.delitem(tool_executor.TOOL_SCOPES, "unlisted_tool", raising=False)
+    from mcp_server.scopes import ALL_SCOPES
+
+    for kwargs in ({"api_key": _FakeApiKey(scopes=sorted(ALL_SCOPES))},
+                   {"token_scopes": sorted(ALL_SCOPES)}):
+        with pytest.raises(ScopeError, match="declares no scope"):
+            await execute_tool(tool_name="unlisted_tool", arguments={}, db=_StubSession(),
+                               user_id="u1", tenant_id="t1",
+                               plan_service=_FakePlanService("enterprise"), **kwargs)
+    # A signed-in session is not scope-limited.
+    out = await execute_tool(tool_name="unlisted_tool", arguments={}, db=_StubSession(),
+                             user_id="u1", tenant_id="t1",
+                             plan_service=_FakePlanService("enterprise"))
+    assert out["ok"] is True
+
+
+def test_every_registered_tool_declares_a_scope():
+    from mcp_server.tools import BUSINESS_TOOLS, COMMUNITY_TOOLS, ENTERPRISE_TOOLS, TOOL_SCOPES
+    from mcp_server.scopes import ALL_SCOPES
+
+    names = {t["name"] for t in list(COMMUNITY_TOOLS) + list(BUSINESS_TOOLS) + list(ENTERPRISE_TOOLS)}
+    missing = sorted(n for n in names if not TOOL_SCOPES.get(n))
+    assert not missing, ("These MCP tools declare no scope in TOOL_SCOPES, so keys and OAuth2 "
+                         f"tokens can't call them: {missing}")
+    unknown = sorted({s for n in names for s in TOOL_SCOPES[n]} - ALL_SCOPES)
+    assert not unknown, f"TOOL_SCOPES names scopes outside the taxonomy: {unknown}"
+
+
+@pytest.mark.asyncio
+async def test_tools_list_shows_a_token_only_the_tools_its_scopes_allow():
+    from mcp_server.protocol import MCPProtocolHandler
+    from mcp_server.tools import BUSINESS_TOOLS, COMMUNITY_TOOLS, ENTERPRISE_TOOLS, TOOL_SCOPES
+
+    registry = list(COMMUNITY_TOOLS) + list(BUSINESS_TOOLS) + list(ENTERPRISE_TOOLS)
+
+    async def names(**kwargs):
+        h = MCPProtocolHandler(tools_registry=registry, db=_StubSession(), user_id="u1",
+                               tenant_id="t1", **kwargs)
+        h.plan_service = _FakePlanService("enterprise")
+        resp = await h.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        return {t["name"] for t in resp["result"]["tools"]}
+
+    everything = await names()
+    oauth = await names(token_scopes=["read:workflows"])
+    key = await names(api_key=_FakeApiKey(scopes=["read:workflows"]))
+    expected = {n for n in everything if TOOL_SCOPES.get(n) and set(TOOL_SCOPES[n]) <= {"read:workflows"}}
+    assert "list_workflows" in oauth and "create_workflow" not in oauth
+    assert oauth == key == expected
+    assert await names(token_scopes=[]) == set()

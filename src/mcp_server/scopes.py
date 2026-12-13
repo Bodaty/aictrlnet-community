@@ -279,6 +279,35 @@ SCOPE_GROUPS: dict[str, str] = {
 }
 
 
+# What a key or token is granted when its client asks for no scope (OAuth consent, the
+# client_credentials grant): every read except the administrator group and the reads that can
+# carry personal data (audit trails, staged files, conversations, per-user memory). Writes are
+# granted only when asked for by name.
+DEFAULT_TOKEN_SCOPES: frozenset = frozenset(
+    s for s in READ
+    if SCOPE_GROUPS.get(s) != "admin"
+    and s not in {"read:audit", "read:files", "read:conversations", "read:memory"}
+)
+
+
+def normalize_requested_scopes(scopes: Iterable[str]) -> list:
+    """A client's requested scopes as the taxonomy grants them, in the order asked: legacy
+    ``read:all`` / ``write:all`` become every read / write, and any string the taxonomy
+    doesn't know is dropped. Duplicates go."""
+    out: list = []
+    for s in scopes or ():
+        expanded = sorted(READ) if s == "read:all" else sorted(WRITE) if s == "write:all" else [s]
+        out.extend(x for x in expanded if x in ALL_SCOPES and x not in out)
+    return out
+
+
+def requested_or_default_scopes(scope_param: str) -> list:
+    """The scopes to grant for an OAuth ``scope`` parameter: the normalized request, or
+    ``DEFAULT_TOKEN_SCOPES`` when it asks for nothing the taxonomy knows."""
+    asked = normalize_requested_scopes((scope_param or "").split())
+    return asked or sorted(DEFAULT_TOKEN_SCOPES)
+
+
 def scope_group(scope: str) -> str:
     """Return the semantic UI group for ``scope``, or ``"other"`` if unmapped."""
     return SCOPE_GROUPS.get(scope, "other")
@@ -348,12 +377,15 @@ def scopes_satisfy(granted: Iterable[str], required: Iterable[str]) -> bool:
 
 __all__ = [
     "ALL_SCOPES",
+    "DEFAULT_TOKEN_SCOPES",
     "LEGACY_SCOPE_MAP",
     "READ",
     "SCOPE_GROUPS",
     "WRITE",
     "describe_scope",
     "expand_legacy",
+    "normalize_requested_scopes",
+    "requested_or_default_scopes",
     "scope_action",
     "scope_group",
     "scopes_satisfy",
