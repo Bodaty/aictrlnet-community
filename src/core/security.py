@@ -171,6 +171,8 @@ async def get_current_user(
         if api_key_header:
             user = await _try_api_key_auth(api_key_header, request, db)
             if user:
+                from core.token_scopes import enforce_token_scopes
+                enforce_token_scopes(request, getattr(request.state.api_key, "scopes", None), "API key")
                 return user
 
         raise HTTPException(
@@ -204,6 +206,8 @@ async def get_current_user(
         # Pass request so _try_oauth2 can set tenant ContextVar + state.
         oauth2_user = await _try_oauth2_token_auth(token, db, request=request)
         if oauth2_user:
+            from core.token_scopes import enforce_token_scopes
+            enforce_token_scopes(request, getattr(request.state, "oauth2_scopes", None), "OAuth2 token")
             return oauth2_user
         raise credentials_exception
     
@@ -434,6 +438,8 @@ async def _try_oauth2_token_auth(
                     set_current_tenant_id(resolved_tenant)
                     if request is not None:
                         request.state.tenant_id = resolved_tenant
+                if request is not None:
+                    request.state.oauth2_scopes = list(access_token.scopes or [])
                 return user
     except ImportError:
         pass
