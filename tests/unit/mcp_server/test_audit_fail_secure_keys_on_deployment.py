@@ -79,7 +79,7 @@ async def test_enterprise_deployment_fails_secure_for_community_plan_tenant(monk
     monkeypatch.setenv("AICTRLNET_EDITION", "enterprise")
     monkeypatch.setenv("MCP_COMPLIANCE_REQUIRED_FOR_ENTERPRISE", "true")
 
-    with pytest.raises(ComplianceError, match="audit backend unreachable"):
+    with pytest.raises(ComplianceError, match=r"Failed to write the enterprise audit trail \(ref ") as refused:
         await _audit_if_enterprise(
             tool_name="query_analytics",
             request_data={},
@@ -91,6 +91,7 @@ async def test_enterprise_deployment_fails_secure_for_community_plan_tenant(monk
             db=None,
             plan_tier="community",
         )
+    assert "audit backend unreachable" not in str(refused.value)
 
     assert calls, "audit_mcp_operation was never called — test exercised nothing"
     assert len(spy_calls) == 1

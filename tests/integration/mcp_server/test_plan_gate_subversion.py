@@ -531,7 +531,7 @@ async def test_A12_audit_failure_fails_enterprise_tool(monkeypatch):
 
     from mcp_server.tool_executor import _audit_if_enterprise, ComplianceError
 
-    with pytest.raises(ComplianceError, match="audit backend unreachable"):
+    with pytest.raises(ComplianceError, match=r"Failed to write the enterprise audit trail \(ref ") as refused:
         await _audit_if_enterprise(
             tool_name="query_analytics",
             request_data={},
@@ -543,6 +543,7 @@ async def test_A12_audit_failure_fails_enterprise_tool(monkeypatch):
             db=_StubDB(),
             plan_tier="community",
         )
+    assert "audit backend unreachable" not in str(refused.value)
 
     assert calls, "audit_mcp_operation was never called — test exercised nothing"
 

@@ -45,6 +45,9 @@ from .scopes import scopes_satisfy
 from .tools import TOOL_SCOPES
 from core import background_tasks
 
+from core.error_refs import failure_message
+from core.exceptions import BaseAPIException, InvalidRequest
+
 logger = logging.getLogger(__name__)
 
 # Strong references to background adapter-generation tasks. The event loop holds
@@ -292,9 +295,13 @@ async def execute_tool(
         except (RefundableError, ToolExecutionError, ScopeError, ComplianceError):
             status = "handler_error"
             raise
-        except Exception as e:
+        except (BaseAPIException, InvalidRequest) as e:
+            # Our own errors (not found, validation, refusals): messages we wrote for the caller.
             status = "handler_error"
             raise ToolExecutionError(str(e)) from e
+        except Exception as e:
+            status = "handler_error"
+            raise ToolExecutionError(failure_message(logger, f"run the {tool_name} tool", e)) from None
 
         # Bust plan cache if this tool may have changed the plan/subscription
         if tool_name in PLAN_MUTATING_TOOLS:
@@ -384,8 +391,8 @@ async def _enforce_compliance_if_enterprise(
                 tenant_id=tenant_id,
             )
             raise ComplianceError(
-                f"Enterprise compliance service unavailable: {e}"
-            ) from e
+                failure_message(logger, "reach the enterprise compliance service", e)
+            ) from None
         logger.warning("Compliance check errored for %s: %s", tool_name, e)
 
 
@@ -458,8 +465,8 @@ async def _enforce_agp_gate(
                 policy_name="agp_service_unavailable",
                 rule_id="-",
                 severity="high",
-                reason=f"AGP evaluation service unavailable: {e}",
-            ) from e
+                reason=failure_message(logger, "reach the AGP evaluation service", e),
+            ) from None
         logger.warning("AGP gate degraded for %s: %s; allowing", tool_name, e)
 
 
@@ -576,8 +583,8 @@ async def _audit_if_enterprise(
                 plan_tier, e,
             )
             raise ComplianceError(
-                f"Enterprise audit trail incomplete: {e}"
-            ) from e
+                failure_message(logger, "write the enterprise audit trail", e)
+            ) from None
         logger.warning(
             "Enterprise audit logging failed (plan_tier=%s): %s", plan_tier, e
         )
@@ -1619,8 +1626,10 @@ async def _handle_activate_adapter(
     svc = GeneratedAdapterService(db)
     try:
         result = await svc.activate_adapter(arguments["adapter_id"])
-    except ValueError as e:
+    except InvalidRequest as e:
         raise ToolExecutionError(str(e)) from e
+    except ValueError as e:
+        raise ToolExecutionError(failure_message(logger, "activate the adapter", e)) from None
     return {
         "id": result.get("id"),
         "status": result.get("status"),
@@ -1648,7 +1657,9 @@ async def _handle_browser_execute(
             feature_flags=None,
         )
     except BrowserSafetyError as e:
-        raise ToolExecutionError(f"browser_execute denied: {e}") from e
+        raise ToolExecutionError(
+            "browser_execute denied: " + failure_message(logger, "pass the browser safety check", e,
+                                                         logging.WARNING)) from None
 
     payload = {
         "actions": actions,
@@ -1662,7 +1673,7 @@ async def _handle_browser_execute(
         async with httpx.AsyncClient(timeout=payload["timeout_ms"] / 1000 + 5) as client:
             resp = await client.post(url, json=payload)
     except httpx.HTTPError as e:
-        raise ToolExecutionError(f"browser-service unreachable: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "reach the browser service", e)) from None
 
     if resp.status_code != 200:
         raise ToolExecutionError(
@@ -1801,9 +1812,10 @@ async def _handle_approve_request(
         # message preserves the typed-exception class so MCP clients can
         # distinguish 404/409/403 cases by inspecting the wrapped error.
         raise ToolExecutionError(f"{type(e).__name__}: {e}") from e
-    except ValueError as e:
-        # Legacy path (APPROVALS_STRICT_LOCKING off) still raises ValueError.
+    except InvalidRequest as e:
         raise ToolExecutionError(str(e)) from e
+    except ValueError as e:
+        raise ToolExecutionError(failure_message(logger, "approve the request", e)) from None
     return result
 
 
@@ -1823,8 +1835,10 @@ async def _handle_reject_request(
         )
     except approval_exc as e:
         raise ToolExecutionError(f"{type(e).__name__}: {e}") from e
-    except ValueError as e:
+    except InvalidRequest as e:
         raise ToolExecutionError(str(e)) from e
+    except ValueError as e:
+        raise ToolExecutionError(failure_message(logger, "reject the request", e)) from None
     return result
 
 
@@ -2643,7 +2657,7 @@ async def _handle_request_channel_link_code(
     except HTTPException as e:
         raise ToolExecutionError(str(e.detail)) from e
     except Exception as e:
-        raise ToolExecutionError(f"request_channel_link_code failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "request a channel link code", e)) from None
 
 
 async def _handle_unlink_channel(
@@ -2675,7 +2689,7 @@ async def _handle_unlink_channel(
     except HTTPException as e:
         raise ToolExecutionError(str(e.detail)) from e
     except Exception as e:
-        raise ToolExecutionError(f"unlink_channel failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "unlink the channel", e)) from None
 
 
 async def _handle_send_channel_message(
@@ -2799,8 +2813,7 @@ async def _handle_query_knowledge(
             limit=min(int(arguments.get("limit", 5)), 20),
         )
     except Exception as e:
-        logger.exception("query_knowledge failed")
-        return {"results": [], "count": 0, "error": str(e)}
+        return {"results": [], "count": 0, "error": failure_message(logger, "query knowledge", e)}
 
     def _to_dict(r):
         if hasattr(r, "model_dump"):
@@ -2949,7 +2962,7 @@ async def _handle_upload_file(
     try:
         raw = base64.b64decode(encoded, validate=True)
     except Exception as e:
-        raise ToolExecutionError(f"Invalid base64: {e}") from e
+        raise ToolExecutionError("Invalid base64 content") from None
     try:
         staged = await stage_upload(
             db, user_id, arguments["filename"], arguments.get("content_type"), raw,
@@ -3035,7 +3048,7 @@ async def _handle_get_staged_file(
         try:
             out["content_base64"] = await asyncio.to_thread(_read_content)
         except Exception as e:
-            raise ToolExecutionError(f"Could not read file content: {e}") from e
+            raise ToolExecutionError(failure_message(logger, "read the file content", e)) from None
     return out
 
 
@@ -3267,7 +3280,7 @@ async def _handle_configure_agent_identity(
         from aictrlnet_business.models.enhanced_agent import EnhancedAgent  # type: ignore
         from aictrlnet_business.services.prompt_content_validator import PromptContentValidator  # type: ignore
     except Exception as e:
-        raise ToolExecutionError(f"Agent identity configuration unavailable: {e}")
+        raise ToolExecutionError(failure_message(logger, "load agent identity configuration", e)) from None
 
     agent_id = arguments.get("agent_id")
     if not agent_id:
@@ -3570,8 +3583,10 @@ async def _handle_promote_pattern_to_template(
             db, arguments["pattern_id"], user_id,
             template_name=arguments.get("template_name"), category=arguments.get("category"),
         )
-    except ValueError as e:
+    except InvalidRequest as e:
         raise ToolExecutionError(str(e)) from e
+    except ValueError as e:
+        raise ToolExecutionError(failure_message(logger, "promote the pattern", e)) from None
 
 
 # ---- Living Platform — Org Discovery ----
@@ -3680,8 +3695,8 @@ async def _handle_automate_company(
         )
     except Exception as e:
         raise ToolExecutionError(
-            f"Company automation orchestrator unavailable: {e}"
-        ) from e
+            failure_message(logger, "load the company automation orchestrator", e)
+        ) from None
 
     from uuid import UUID
 
@@ -3689,7 +3704,7 @@ async def _handle_automate_company(
     try:
         org_uuid = UUID(org_id) if org_id else None
     except ValueError as e:
-        raise ToolExecutionError(f"Invalid organization_id: {e}") from e
+        raise ToolExecutionError("Invalid organization_id: not a UUID") from None
 
     request = AutomateCompanyRequest(
         request=arguments["request"],
@@ -3703,8 +3718,10 @@ async def _handle_automate_company(
         result = await orchestrator.automate_company(
             db=db, request=request, user_id=user_id
         )
-    except ValueError as e:
+    except InvalidRequest as e:
         raise ToolExecutionError(str(e)) from e
+    except ValueError as e:
+        raise ToolExecutionError(failure_message(logger, "automate the company", e)) from None
 
     payload = (
         result.model_dump() if hasattr(result, "model_dump")
@@ -3785,7 +3802,7 @@ async def _handle_list_industry_packs(
         return {
             "packs": [],
             "available": False,
-            "message": f"Industry pack loader unavailable: {e}",
+            "message": failure_message(logger, "load the industry packs", e),
         }
 
     industries = loader.list_industries()
@@ -3815,7 +3832,7 @@ async def _handle_detect_industry(
         return {
             "industry": None,
             "available": False,
-            "message": f"Industry pack loader unavailable: {e}",
+            "message": failure_message(logger, "load the industry packs", e),
         }
 
     industry_id = loader.detect_industry(arguments["text"])
@@ -4302,7 +4319,8 @@ async def _handle_list_tenants(
         rows = (await db.execute(query)).scalars().all()
     except Exception as e:
         # Wave-6 contract: enterprise-tier tools return a dict, never raise.
-        return {"tenants": [], "count": 0, "available": False, "error": f"{type(e).__name__}: {e}"}
+        return {"tenants": [], "count": 0, "available": False,
+                "error": failure_message(logger, "list tenants", e)}
     return {
         "tenants": [
             {
@@ -4338,7 +4356,7 @@ async def _handle_federated_knowledge_query(
             "results": [],
             "federated": False,
             "available": False,
-            "error": f"{type(e).__name__}: {e}",
+            "error": failure_message(logger, "query federated knowledge", e),
         }
     return {
         "results": [
@@ -4627,7 +4645,9 @@ async def _handle_register_mcp_server(
     try:
         validate_outbound_url(url)
     except SSRFError as e:
-        raise ToolExecutionError(f"MCP server url not allowed: {e}")
+        raise ToolExecutionError(
+            "MCP server url not allowed: " + failure_message(logger, "pass the outbound url check", e,
+                                                             logging.WARNING)) from None
 
     try:
         await db.execute(
@@ -4667,7 +4687,7 @@ async def _handle_register_mcp_server(
             "register_mcp_server failed: this server could not be registered"
         ) from e
     except Exception as e:
-        raise ToolExecutionError(f"register_mcp_server failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "register the MCP server", e)) from None
 
     return {
         "server_id": server_id,
@@ -4705,7 +4725,8 @@ async def _handle_discover_mcp_server_tools(
             MCPTransportType,
         )
     except Exception as e:
-        return {"status": "feature_pending", "available": False, "message": str(e)}
+        return {"status": "feature_pending", "available": False,
+                "message": failure_message(logger, "load the MCP client", e)}
 
     # Same rule at connect time, for rows that predate it: this surface does not
     # start host processes.
@@ -4769,7 +4790,8 @@ async def _handle_invoke_external_mcp_tool(
             MCPTransportType,
         )
     except Exception as e:
-        return {"status": "feature_pending", "available": False, "message": str(e)}
+        return {"status": "feature_pending", "available": False,
+                "message": failure_message(logger, "load the MCP client", e)}
 
     # Same rule at connect time, for rows that predate it: this surface does not
     # start host processes.
@@ -4789,7 +4811,7 @@ async def _handle_invoke_external_mcp_tool(
                 arguments["tool_name"], arguments.get("arguments") or {}
             )
         except Exception as e:
-            raise ToolExecutionError(f"External tool error: {e}") from e
+            raise ToolExecutionError(failure_message(logger, "call the external MCP tool", e)) from None
         return {
             "server_id": arguments["server_id"],
             "tool_name": arguments["tool_name"],
@@ -4876,7 +4898,7 @@ async def _handle_unregister_mcp_server(
         )
         await db.commit()
     except Exception as e:
-        raise ToolExecutionError(f"unregister_mcp_server failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "unregister the MCP server", e)) from None
     return {"server_id": arguments["server_id"], "unregistered": True}
 
 
@@ -5020,8 +5042,10 @@ async def _handle_create_personal_workflow(
         return {"status": "feature_pending", "available": False}
     try:
         result = await add(user_id=user_id, workflow_id=arguments["workflow_id"])
-    except ValueError as e:
+    except InvalidRequest as e:
         raise ToolExecutionError(str(e)) from e
+    except ValueError as e:
+        raise ToolExecutionError(failure_message(logger, "add the workflow", e)) from None
     return {
         "workflow_id": arguments["workflow_id"],
         "result": _pa_dump(result),
@@ -5211,7 +5235,7 @@ async def _execute_platform(
         record.error_data = {"error": str(e)}
         record.completed_at = datetime.utcnow()
         await db.commit()
-        raise ToolExecutionError(f"Platform execution failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "run the platform workflow", e)) from None
 
     status = getattr(response.status, "value", response.status)
     record.external_execution_id = response.execution_id
@@ -5847,7 +5871,7 @@ async def _handle_create_sla(
         )
         await db.commit()
     except Exception as e:
-        raise ToolExecutionError(f"create_sla failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "create the SLA", e)) from None
     return {"sla_id": sla_id, "name": arguments["name"]}
 
 
@@ -5950,7 +5974,7 @@ async def _handle_get_sla_metrics(
             "breaches_in_period": int(breaches[0]) if breaches else 0,
         }
     except Exception as e:
-        return {"status": "feature_pending", "error": str(e)}
+        return {"status": "feature_pending", "error": failure_message(logger, "read SLA metrics", e)}
 
 
 # ---- B2.3 Workflow versioning (direct SQL) ----
@@ -6134,7 +6158,7 @@ async def _handle_create_role(
             )
         await db.commit()
     except Exception as e:
-        raise ToolExecutionError(f"create_role failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "create the role", e)) from None
     return {"role_id": role_id, "name": arguments["name"]}
 
 
@@ -6164,7 +6188,7 @@ async def _handle_grant_role(
         )
         await db.commit()
     except Exception as e:
-        raise ToolExecutionError(f"grant_role failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "grant the role", e)) from None
     return {"user_id": arguments["user_id"], "role_id": arguments["role_id"], "granted": True}
 
 
@@ -6183,7 +6207,7 @@ async def _handle_revoke_role(
         )
         await db.commit()
     except Exception as e:
-        raise ToolExecutionError(f"revoke_role failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "revoke the role", e)) from None
     return {"user_id": arguments["user_id"], "role_id": arguments["role_id"], "revoked": True}
 
 
@@ -6226,7 +6250,8 @@ async def _handle_create_template(
         )
         return {"template_id": str(getattr(result, "id", result))}
     except Exception as e:
-        return {"status": "feature_pending", "available": False, "error": str(e)}
+        return {"status": "feature_pending", "available": False,
+                "error": failure_message(logger, "create the template", e)}
 
 
 async def _handle_update_template(
@@ -6249,7 +6274,8 @@ async def _handle_update_template(
         )
         return {"template_id": arguments["template_id"], "updated": bool(result)}
     except Exception as e:
-        return {"status": "feature_pending", "available": False, "error": str(e)}
+        return {"status": "feature_pending", "available": False,
+                "error": failure_message(logger, "update the template", e)}
 
 
 async def _handle_delete_template(
@@ -6266,7 +6292,8 @@ async def _handle_delete_template(
         result = await method(db=db, user_id=user_id, template_id=arguments["template_id"])
         return {"template_id": arguments["template_id"], "deleted": bool(result)}
     except Exception as e:
-        return {"status": "feature_pending", "available": False, "error": str(e)}
+        return {"status": "feature_pending", "available": False,
+                "error": failure_message(logger, "delete the template", e)}
 
 
 # ---- B2.6 MFA + OAuth2 admin ----
@@ -6412,7 +6439,7 @@ async def _handle_delete_file_version(
         )
         await db.commit()
     except Exception as e:
-        raise ToolExecutionError(f"delete_file_version failed: {e}") from e
+        raise ToolExecutionError(failure_message(logger, "delete the file version", e)) from None
     if not result.rowcount:
         raise ToolExecutionError(f"Version {arguments['version']} of {arguments['file_id']} not found")
     return {"file_id": arguments["file_id"], "version": arguments["version"], "deleted": True}
@@ -6485,8 +6512,10 @@ async def _handle_register_federated_peer(
     try:
         instance = await svc.create_instance(
             name=arguments["peer_name"], base_url=arguments["peer_url"], api_key=arguments["shared_secret"])
+    except InvalidRequest as exc:
+        raise ToolExecutionError(str(exc)) from exc
     except ValueError as exc:
-        raise ToolExecutionError(str(exc))
+        raise ToolExecutionError(failure_message(logger, "register the federated peer", exc)) from None
     return {"peer": _federated_peer(instance)}
 
 
@@ -6632,7 +6661,7 @@ async def _handle_list_discovered_adapters_by_capability(
             "count": len(adapters),
         }
     except Exception as e:
-        return {"status": "feature_pending", "error": str(e)}
+        return {"status": "feature_pending", "error": failure_message(logger, "list discovered adapters", e)}
 
 
 async def _handle_rescan_adapter_registry(

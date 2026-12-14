@@ -18,6 +18,13 @@ def log_failure(logger: logging.Logger, what: str, error: BaseException, level: 
     return ref
 
 
+def failure_message(logger: logging.Logger, what: str, error: BaseException, level: int = logging.ERROR) -> str:
+    """"Failed to <what> (ref <ref>)" for a caller outside HTTP (an MCP tool's answer), logged as
+    log_failure does. tests/integration/regressions/test_api_errors_carry_no_exception_text.py keeps
+    the MCP server's handlers to it."""
+    return f"Failed to {what} (ref {log_failure(logger, what, error, level)})"
+
+
 def failure_answer(logger: logging.Logger, what: str, error: BaseException, status_code: int = 500,
                    level: int = logging.ERROR):
     """An HTTPException for an API handler whose call failed: the log gets `what`, the error's type

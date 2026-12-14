@@ -14,7 +14,7 @@ from models import MCPServer, MCPServerCapability
 from core.database import get_session_maker
 from core.exceptions import AdapterError
 import logging
-from core.error_refs import log_failure
+from core.error_refs import failure_message, log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -173,10 +173,9 @@ class MCPServerAdapter:
                 }
             }
         except httpx.HTTPError as e:
-            log_failure(logger, "MCP message request", e)
             return {
                 "success": False,
-                "error": str(e),
+                "error": failure_message(logger, "mCP message request", e),
                 "mcp_metadata": {
                     "server_id": self.server_id,
                     "server_name": self.server_name,
@@ -220,10 +219,9 @@ class MCPServerAdapter:
                 }
             }
         except httpx.HTTPError as e:
-            log_failure(logger, "MCP embedding request", e)
             return {
                 "success": False,
-                "error": str(e),
+                "error": failure_message(logger, "mCP embedding request", e),
                 "mcp_metadata": {
                     "server_id": self.server_id,
                     "server_name": self.server_name,
@@ -265,10 +263,9 @@ class MCPServerAdapter:
                 }
             }
         except httpx.HTTPError as e:
-            log_failure(logger, "MCP tool execution", e)
             return {
                 "success": False,
-                "error": str(e),
+                "error": failure_message(logger, "mCP tool execution", e),
                 "mcp_metadata": {
                     "server_id": self.server_id,
                     "server_name": self.server_name,
@@ -320,7 +317,7 @@ class MCPServerAdapter:
                 "server_id": self.server_id,
                 "server_name": self.server_name,
                 "url": self.mcp_server_url,
-                "error": str(e),
+                "error": failure_message(logger, "check the MCP server's health", e),
                 "last_checked": datetime.utcnow().isoformat()
             }
     

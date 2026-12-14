@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.error_refs import failure_message
 from .plan_gate import PlanService, TOOL_MIN_PLAN
 from .scopes import scopes_satisfy
 from .tools import TOOL_SCOPES
@@ -129,10 +130,10 @@ class MCPProtocolHandler:
         try:
             return await handler(message)
         except Exception as e:
-            logger.exception(f"Unhandled error in MCP handler for {method}")
+            message_text = failure_message(logger, f"handle the MCP method {method}", e)
             if msg_id is None:
                 return None
-            return _jsonrpc_error(msg_id, -32603, f"Internal error: {e}")
+            return _jsonrpc_error(msg_id, -32603, message_text)
 
     async def _handle_initialize(self, message: dict) -> dict:
         msg_id = message.get("id")
@@ -292,9 +293,9 @@ class MCPProtocolHandler:
             )
 
         except Exception as e:
-            logger.exception(f"Unexpected error executing tool {tool_name}")
+            message_text = failure_message(logger, f"run the {tool_name} tool", e)
             return _structured_tool_error(
                 msg_id,
-                {"error": "internal_error", "message": str(e)},
-                f"Internal error: {e}",
+                {"error": "internal_error", "message": message_text},
+                message_text,
             )
