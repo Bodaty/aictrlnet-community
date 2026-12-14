@@ -263,7 +263,7 @@ async def get_usage_stats(
         raise failure_answer(logger, "get usage stats", e)
 
 
-@router.get("/health")
+@router.get("/health", dependencies=[Depends(get_current_user)])
 async def health_check() -> Dict[str, Any]:
     """
     Check LLM service health.

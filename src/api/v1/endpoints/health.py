@@ -47,13 +47,13 @@ async def health_check(db: AsyncSession = Depends(get_db)):
     )
 
 
-@router.get("/health/detail")
+@router.get("/health/detail", dependencies=[Depends(require_superuser)])
 async def health_detail():
     """Worker-level health internals for wedge diagnosis.
 
     Reports event-loop lag, default-executor and slow-sync pool saturation,
-    and DB pool usage. Curl repeatedly to sample all gunicorn workers (pid
-    distinguishes them).
+    and DB pool usage. Superusers only. Curl repeatedly with a superuser token
+    to sample all gunicorn workers (pid distinguishes them).
     """
     import os
 

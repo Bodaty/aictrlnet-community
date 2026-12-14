@@ -9,6 +9,7 @@ import logging
 from typing import Any, Optional, Union
 from functools import wraps
 import asyncio
+import time
 
 from redis import asyncio as aioredis
 from redis.exceptions import RedisError
@@ -19,6 +20,11 @@ from .config import get_settings
 
 logger = logging.getLogger(__name__)
 
+# After a failed connect, get_cache dials again once the backoff has passed: 1 s, doubling to 60 s.
+RECONNECT_BACKOFF_INITIAL_SECONDS = 1.0
+RECONNECT_BACKOFF_MAX_SECONDS = 60.0
+_clock = time.monotonic
+
 
 class RedisCache:
     """Redis cache service for AICtrlNet."""
@@ -27,12 +33,24 @@ class RedisCache:
         self.settings = get_settings()
         self._redis_client: Optional[aioredis.Redis] = None
         self._aiocache: Optional[Cache] = None
-        
+        self._backoff = 0.0
+        self._next_dial_at = 0.0
+
     async def connect(self):
-        """Connect to Redis server."""
+        """Connect to Redis server.
+
+        Schedules the next dial before this one, so concurrent callers of get_cache don't all dial
+        while it is in flight; a success clears the backoff.
+        """
+        self._backoff = (
+            min(self._backoff * 2, RECONNECT_BACKOFF_MAX_SECONDS)
+            if self._backoff else RECONNECT_BACKOFF_INITIAL_SECONDS
+        )
+        self._next_dial_at = _clock() + self._backoff
+        client = None
         try:
             # Connect to Redis
-            self._redis_client = await aioredis.from_url(
+            client = await aioredis.from_url(
                 self.settings.REDIS_URL,
                 encoding="utf-8",
                 decode_responses=True,
@@ -41,7 +59,7 @@ class RedisCache:
             )
             
             # Test connection
-            await self._redis_client.ping()
+            await client.ping()
             
             # Setup aiocache with Redis backend
             self._aiocache = Cache(
@@ -53,11 +71,18 @@ class RedisCache:
                 namespace=f"aictrlnet_{self.settings.EDITION}",
             )
             
+            self._redis_client = client
+            self._backoff = 0.0
             logger.info(f"Connected to Redis at {self.settings.REDIS_URL}")
-            
+
         except Exception as e:
-            logger.error(f"Failed to connect to Redis: {e}")
+            logger.error(f"Failed to connect to Redis (next try in {self._backoff:.0f}s): {e}")
             # Don't fail the app if Redis is not available
+            if client is not None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
             self._redis_client = None
             self._aiocache = None
     
@@ -201,14 +226,18 @@ async def get_cache() -> RedisCache:
     Rebuilt when called from a different event loop than the one it
     connected on: redis connections are loop-bound, so a client surviving
     a per-test loop would raise "Event loop is closed" everywhere. In
-    production there is one loop, so this connects exactly once.
+    production there is one loop. A connect that failed is retried on a
+    later call once its backoff has passed, so one refused dial doesn't
+    leave the worker without a cache until it restarts.
     """
     global _cache, _cache_loop
     loop = asyncio.get_running_loop()
     if _cache is None or _cache_loop is not loop:
         _cache = RedisCache()
-        await _cache.connect()
         _cache_loop = loop
+        await _cache.connect()
+    elif _cache._redis_client is None and _clock() >= _cache._next_dial_at:
+        await _cache.connect()
     return _cache
 
 

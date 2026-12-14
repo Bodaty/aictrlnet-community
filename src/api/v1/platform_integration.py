@@ -538,7 +538,11 @@ async def get_execution_status(
     return PlatformExecutionResponse.model_validate(execution)
 
 
-@router.get("/health", response_model=List[PlatformHealthResponse])
+@router.get(
+    "/health",
+    response_model=List[PlatformHealthResponse],
+    dependencies=[Depends(get_current_user_safe)],
+)
 async def get_platform_health(
     platform: Optional[PlatformType] = None,
     db: AsyncSession = Depends(get_db)

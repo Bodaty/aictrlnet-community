@@ -108,3 +108,13 @@ def _outside_dns_blocked():
 
     with outside_dns_blocked():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _live_redis_down(request):
+    """Every unit test runs with Redis down and the rate limiter's window empty, on every lane
+    (smoke_common/unit_redis_guard.py). ``real_redis_connect`` keeps ``RedisCache.connect``."""
+    from smoke_common.unit_redis_guard import live_redis_down
+
+    with live_redis_down(enabled=request.node.get_closest_marker("real_redis_connect") is None):
+        yield
