@@ -35,6 +35,10 @@ services:
       - DEBUG=false
       - LOG_LEVEL=INFO
 
+      # Private hosts users may reach (a LAN model server or database): comma-separated host or
+      # host:port; empty = none. Metadata and link-local addresses are never allowed.
+      - OUTBOUND_PRIVATE_HOSTS_ALLOWED=${OUTBOUND_PRIVATE_HOSTS_ALLOWED:-}
+
       # Security (change in production!)
       - SECRET_KEY=change-this-to-a-secure-random-string-in-production
       - ALGORITHM=HS256

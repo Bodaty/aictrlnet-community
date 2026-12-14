@@ -10,13 +10,14 @@ own) and, unless they are the tenant's system agents, to an owner:
 
 Community has no tenant-administrator role. A higher edition contributes one
 with ``register_tenant_admin_check`` (Enterprise: ``tenant_users.role ==
-'admin'``), and grants it with ``register_tenant_admin_grant``. The shared
+'admin'``), lists its holders with ``register_tenant_admin_lister``, and grants
+it with ``register_tenant_admin_grant``. The shared
 default tenant holds every self-signup and has no single owner, so nobody but a
 superuser administers it.
 """
 
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, List, Optional
+from typing import Any, Awaitable, Callable, Iterable, List, Optional
 
 from sqlalchemy import select
 
@@ -41,6 +42,35 @@ def register_tenant_admin_check(check: TenantAdminCheck) -> None:
     """Contribute a ``check(db, user_id, tenant_id) -> bool`` for tenant administrators."""
     if check not in _TENANT_ADMIN_CHECKS:
         _TENANT_ADMIN_CHECKS.append(check)
+
+
+TenantAdminLister = Callable[[Any, str], Awaitable[Iterable[Any]]]
+_TENANT_ADMIN_LISTERS: List[TenantAdminLister] = []
+
+
+def register_tenant_admin_lister(lister: TenantAdminLister) -> None:
+    """Contribute a ``lister(db, tenant_id) -> user ids`` naming every holder of the role
+    ``register_tenant_admin_check`` reads, so background work can reach them."""
+    if lister not in _TENANT_ADMIN_LISTERS:
+        _TENANT_ADMIN_LISTERS.append(lister)
+
+
+async def tenant_admin_ids(db, tenant_id: Optional[str]) -> List[str]:
+    """Every active administrator of ``tenant_id``, for background work that has to tell one:
+    the tenant's own active superusers, and the edition's tenant administrators (Enterprise:
+    ``tenant_users`` admins). ``db`` must see the users table across tenants (a system session),
+    because a tenant administrator's home tenant can be another one."""
+    from models.user import User
+
+    tid = str(tenant_id) if tenant_id else None
+    if not tid:
+        return []
+    ids = {str(uid) for uid in (await db.execute(select(User.id).where(
+        User.tenant_id == tid, User.is_superuser.is_(True), User.is_active.is_(True)))).scalars()}
+    if tid != DEFAULT_TENANT_ID:
+        for lister in _TENANT_ADMIN_LISTERS:
+            ids.update(str(uid) for uid in await lister(db, tid))
+    return sorted(ids)
 
 
 TenantAdminGrant = Callable[[Any, str, str], Awaitable[None]]

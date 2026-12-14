@@ -8,6 +8,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      # Private hosts users may reach (core/ssrf.py): comma-separated host or host:port; empty = none
+      - OUTBOUND_PRIVATE_HOSTS_ALLOWED=${OUTBOUND_PRIVATE_HOSTS_ALLOWED:-}
       - AICTRLNET_EDITION=community
       - POSTGRES_SERVER=postgres
       - POSTGRES_DB=aictrlnet

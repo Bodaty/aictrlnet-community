@@ -50,6 +50,17 @@ def _is_blocked_ip(ip_str: str) -> bool:
     )
 
 
+def _not_public_ip(ip_str: str) -> bool:
+    """A blocked address, or any other address that isn't globally reachable."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return _is_blocked_ip(str(ip)) or not ip.is_global
+
+
 def _never_allowed_ip(ip_str: str) -> bool:
     """Addresses no allowlist opens: metadata, link-local, multicast, unspecified, reserved."""
     try:
@@ -104,15 +115,19 @@ def _check_host(host: str, port: int, allow_listed_private: bool) -> set:
     if host in METADATA_HOSTS:
         raise SSRFError("metadata endpoint is blocked")
     listed = allow_listed_private and _is_listed(host, port)
+    # A user's host must be public: an address that isn't globally reachable (a tailnet's
+    # 100.64.0.0/10, which Python doesn't call private) is refused here unless listed, not
+    # first dialled and refused at connect.
+    blocked = _is_blocked_ip if not allow_listed_private else _not_public_ip
     if host in BLOCKED_HOSTNAMES and not listed:
         raise SSRFError(f"hostname '{host}' is blocked")
-    if _is_blocked_ip(host) and not (listed and not _never_allowed_ip(host)):
+    if blocked(host) and not (listed and not _never_allowed_ip(host)):
         raise SSRFError(f"host {host} is a blocked address")
 
     # Resolve to catch DNS rebinding / alias tricks.
     resolved_all = _resolve(host)
     for resolved in resolved_all:
-        if _never_allowed_ip(resolved) or (_is_blocked_ip(resolved) and not listed):
+        if _never_allowed_ip(resolved) or (blocked(resolved) and not listed):
             # The address goes to the log only: callers see the message, and naming what an internal
             # host resolves to would let them map the network.
             logger.warning("Refused host %s: it resolves to blocked address %s", host, resolved)
@@ -337,6 +352,52 @@ def _pin_validator_listed(hostname: str, ip_addr, port: int) -> bool:
     return ip_addr.is_global
 
 
+@functools.lru_cache(maxsize=None)
+def _explained_pin_class(hint: str):
+    """A subclass of httpx-secure's hook whose errors say which host:port and why, never the
+    address it resolves to.
+
+    httpx-secure connects first and then validates. Its refusal reads "Access denied: IP address
+    '100.96.238.120' failed custom validation", which names what an internal name resolves to (the
+    refused-destination rule forbids it), and a connect that times out reads "" because it wraps
+    str(TimeoutError()). A probe then reported {"healthy": False, "error": ""} (Beast, 12 Dec 2026).
+    The error types stay the same; only the messages change. No new slots, so an existing hook can
+    take this class (httpx-secure is pinned in requirements.txt).
+    """
+    import errno
+
+    import httpx
+    from httpx_secure import SSRFProtectionError, _SSRFProtectionHook
+
+    class _ExplainedPin(_SSRFProtectionHook):
+        __slots__ = ()
+
+        async def _process(self, request, hostname, port):
+            where = f"{hostname}:{port}"
+            try:
+                return await super()._process(request, hostname, port)
+            except SSRFProtectionError as e:
+                raise SSRFProtectionError(
+                    f"connection to {where} refused: the address it resolves to is not allowed{hint}",
+                    request=request, hostname=e.hostname, ip_addr=e.ip_addr, port=e.port,
+                ) from None
+            except httpx.ConnectTimeout as e:
+                raise httpx.ConnectTimeout(f"timed out connecting to {where}", request=request) from e
+            except httpx.ConnectError as e:
+                cause = e.__cause__
+                code = getattr(cause, "errno", None)
+                reason = os.strerror(code) if code in errno.errorcode else str(cause or "") or type(e).__name__
+                raise httpx.ConnectError(f"could not connect to {where}: {reason}", request=request) from e
+
+    return _ExplainedPin
+
+
+def _explain_pin_errors(client, hint: str = ""):
+    """Give the pin httpx_ssrf_protection just added the explaining class (see above)."""
+    client.event_hooks["request"][-1].__class__ = _explained_pin_class(hint)
+    return client
+
+
 def pin_user_client(client):
     """Pin a client whose destination a user supplied (see validate_user_destination)."""
     try:
@@ -344,8 +405,9 @@ def pin_user_client(client):
     except ImportError:  # pragma: no cover - dependency gate
         logger.warning("httpx-secure not installed — user destinations are validated but not IP-pinned.")
         return client
-    return httpx_ssrf_protection(
-        client, check_globally_reachable=False, custom_validator=_pin_validator_listed
+    return _explain_pin_errors(
+        httpx_ssrf_protection(client, check_globally_reachable=False, custom_validator=_pin_validator_listed),
+        f". A private host must be listed in {PRIVATE_HOSTS_ALLOWED_ENV}.",
     )
 
 
@@ -409,7 +471,7 @@ def pin_outbound_client(client):
         )
         return client
 
-    return httpx_ssrf_protection(client, custom_validator=_pin_validator)
+    return _explain_pin_errors(httpx_ssrf_protection(client, custom_validator=_pin_validator))
 
 
 def pin_aiohttp_connector(**kwargs):

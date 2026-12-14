@@ -15,6 +15,7 @@ import ipaddress
 import socket
 
 import httpx
+import httpx_secure
 import pytest
 
 import core.ssrf as ssrf
@@ -77,7 +78,7 @@ def test_the_pin_checks_the_address_actually_dialled(monkeypatch):
 
 def test_a_user_pinned_client_carries_the_connect_time_check():
     client = ssrf.pin_user_client(httpx.AsyncClient())
-    assert any(type(h).__name__ == "_SSRFProtectionHook" for h in client.event_hooks["request"])
+    assert any(isinstance(h, httpx_secure._SSRFProtectionHook) for h in client.event_hooks["request"])
 
 
 def test_a_bare_host_resolves_to_the_address_that_is_dialled(monkeypatch):
@@ -175,6 +176,6 @@ async def test_the_declarative_http_adapter_client_is_pinned():
         custom_config={"declarative_spec": {"base_url": "https://outbound-check.invalid", "capabilities": []}}))
     await adapter.initialize()
     try:
-        assert any(type(h).__name__ == "_SSRFProtectionHook" for h in adapter.client.event_hooks["request"])
+        assert any(isinstance(h, httpx_secure._SSRFProtectionHook) for h in adapter.client.event_hooks["request"])
     finally:
         await adapter.shutdown()

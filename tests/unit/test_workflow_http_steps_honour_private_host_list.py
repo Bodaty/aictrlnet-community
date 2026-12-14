@@ -192,3 +192,81 @@ def test_the_four_steps_stay_on_the_user_destination_pair():
         text = (src / rel).read_text()
         assert "validate_outbound_url" not in text and "pin_outbound_client" not in text, rel
         assert "validate_user_destination" in text and "pin_user_client" in text, rel
+
+
+# --- what a refused or failed probe says (13 Dec 2026) -------------------------
+#
+# On Beast a health check came back {"healthy": False, "error": ""}, and nobody could tell a refusal
+# by the operator's list from a host that was down. Three things were wrong:
+#   - an unlisted tailnet (100.64.0.0/10) address passed the check, because Python doesn't call that
+#     range private, so the request dialled it and only the connect-time pin refused it;
+#   - that refusal read "Access denied: IP address '100.96.238.120' failed custom validation",
+#     naming the address a name resolves to, which the refused-destination rule forbids;
+#   - a connect that timed out read "": httpx-secure raises ConnectTimeout(str(TimeoutError())).
+# Every step now says which host:port and why, and never the address it resolves to.
+
+PUBLIC = "93.184.216.34"
+
+
+async def _error_of(step, url):
+    try:
+        out = await step(url)
+    except Exception as exc:  # api_call and data_source raise
+        return str(exc)
+    assert out.get("healthy") is not True and out.get("success") is not True, out
+    return out["error"]
+
+
+def _answers(monkeypatch, check, connect):
+    """The check resolves NAME to ``check``; the connect-time pin then reaches ``connect``."""
+    import httpx_secure
+
+    monkeypatch.setattr(ssrf, "_resolve", lambda host: {check})
+
+    async def pin_resolve(self, request, hostname, port):
+        return connect
+
+    monkeypatch.setattr(httpx_secure._SSRFProtectionHook, "_resolve", pin_resolve)
+
+
+STEPS = [_health_check, _api_call, _notify_webhook, _data_source]
+
+
+@pytest.mark.parametrize("target", [NAME, CGNAT])
+def test_an_unlisted_tailnet_address_is_refused_at_the_check(monkeypatch, target):
+    monkeypatch.setattr(ssrf, "_resolve", lambda host: {CGNAT})
+    with pytest.raises(ssrf.SSRFError):
+        ssrf.validate_user_destination(f"https://{target}:8443/")
+    monkeypatch.setenv(ENV, f"{target}:8443")
+    assert ssrf.validate_user_destination(f"https://{target}:8443/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", STEPS)
+async def test_a_refusal_names_the_host_and_never_its_address(wire, monkeypatch, step):
+    error = await _error_of(step, URL)
+    assert NAME in error and CGNAT not in error, error
+    assert wire == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", STEPS)
+async def test_a_refusal_at_connect_names_the_host_port_and_never_its_address(monkeypatch, step):
+    _answers(monkeypatch, check=PUBLIC, connect=CGNAT)  # the name's answer changed after the check
+    error = await _error_of(step, URL)
+    assert f"{NAME}:8443" in error and "refused" in error and CGNAT not in error, error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", STEPS)
+async def test_a_connect_that_times_out_says_so(monkeypatch, step):
+    import httpx_secure
+
+    monkeypatch.setattr(ssrf, "_resolve", lambda host: {PUBLIC})
+
+    async def never_answers(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(httpx_secure, "connect_tcp", never_answers)
+    error = await _error_of(step, URL)
+    assert f"{NAME}:8443" in error and "timed out" in error, error
