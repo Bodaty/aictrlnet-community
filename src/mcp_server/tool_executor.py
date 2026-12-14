@@ -4274,7 +4274,8 @@ async def _handle_list_organizations(
     }
 
 async def _handle_list_tenants(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str,
+    caller: Optional["MCPCaller"] = None,
 ) -> Dict[str, Any]:
     # Tenant is a Community model (aictrlnet_enterprise imports it from there —
     # see aictrlnet_enterprise/models/enterprise.py). There is no enterprise
@@ -4284,9 +4285,16 @@ async def _handle_list_tenants(
     from core.platform_shared_rows import real_tenants
     from models.tenant import Tenant
 
+    # Filtered here, not left to forced RLS on `tenants`: a role that bypasses
+    # RLS (the Studio's) or an admin session would otherwise list every tenant.
+    principal = _principal(caller, user_id)
+    query = select(Tenant).where(real_tenants(Tenant.id))
+    if not principal.is_superuser:
+        if not principal.tenant_id:
+            raise ToolExecutionError("No tenant for this caller")
+        query = query.where(Tenant.id == principal.tenant_id)
     query = (
-        select(Tenant)
-        .where(real_tenants(Tenant.id))
+        query
         .limit(min(int(arguments.get("limit", 100)), 500))
         .offset(int(arguments.get("offset", 0)))
     )
@@ -4526,6 +4534,7 @@ _CALLER_AWARE_TOOLS = frozenset({
     "list_federated_peers",
     "discover_federated_capabilities",
     "get_cross_tenant_insights",
+    "list_tenants",
 })
 
 
@@ -6279,17 +6288,23 @@ async def _handle_get_mfa_status(
 async def _handle_list_oauth2_clients(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    from core.tenant_context import WriterTenantUnbound, writer_tenant
+
+    # The caller's tenant, never the default tenant's when nothing bound one.
+    try:
+        tenant = writer_tenant(db)
+    except WriterTenantUnbound:
+        raise ToolExecutionError("No tenant for this caller")
     _ensure_business_sys_path()
     try:
         from sqlalchemy import select
         from aictrlnet_business.models.oauth2 import OAuth2Client  # type: ignore
-        from core.database import session_tenant
         from models.user import User
 
         # As the REST list: the caller's own clients, or the tenant's for a platform superuser.
         # A client_credentials token acts as its creator, so another member's client is not
         # theirs to see.
-        query = select(OAuth2Client).where(OAuth2Client.tenant_id == session_tenant(db))
+        query = select(OAuth2Client).where(OAuth2Client.tenant_id == tenant)
         is_superuser = (await db.execute(
             select(User.is_superuser).where(User.id == user_id))).scalar_one_or_none()
         if not is_superuser:
@@ -6311,17 +6326,25 @@ async def _handle_list_oauth2_clients(
 async def _handle_revoke_oauth2_token(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    _require(arguments, "token_id")
     _ensure_business_sys_path()
+    from aictrlnet_business.services.oauth2_service_async import OAuth2ServiceAsync  # type: ignore
+    from core.error_refs import log_failure
+
+    # A user's session, not a client's: it revokes the user's own tokens, issued
+    # to any of their clients, and nobody else's.
+    token = arguments["token_id"]
+    if not _caller_owner_id(user_id):
+        return {"token_id": token, "revoked": False}
     try:
-        from aictrlnet_business.services.oauth2_service_async import OAuth2ServiceAsync  # type: ignore
         svc = OAuth2ServiceAsync(db)
-        method = getattr(svc, "revoke_token", None) or getattr(svc, "revoke_access_token", None)
-        if method:
-            await method(arguments["token_id"])
-            return {"token_id": arguments["token_id"], "revoked": True}
-    except Exception:
-        pass
-    return {"status": "feature_pending", "available": False}
+        revoked = await svc.revoke_token(token, user_id=user_id)
+        revoked = await svc.revoke_refresh_token(token, user_id=user_id) or revoked
+    except Exception as e:
+        # A failed revoke is an error the caller must see, never "not available".
+        ref = log_failure(logger, "revoke an OAuth token", e)
+        raise ToolExecutionError(f"Failed to revoke the token (ref {ref})") from None
+    return {"token_id": token, "revoked": revoked}
 
 
 # ---------------------------------------------------------------------------
