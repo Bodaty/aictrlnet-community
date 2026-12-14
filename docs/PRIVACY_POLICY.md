@@ -1,8 +1,8 @@
 # AICtrlNet / HitLai Privacy Policy
 
 **Effective Date:** May 1, 2026
-**Last Updated:** December 11, 2026
-**Version:** 2.2
+**Last Updated:** December 14, 2026
+**Version:** 2.3
 
 ---
 
@@ -107,7 +107,7 @@ We may receive information from:
 
 ### 1.7 Website Forms and No-Charge Online Tools
 
-You do not need an account to use the forms and no-charge online tools on our websites, including hitlai.net and aictrlnet.com. One example is the Instant Quantum & AI Readiness Check. When you use one, we collect:
+You do not need an account to use the forms and no-charge online tools on our websites, including hitlai.net and aictrlnet.com. One example is the Instant AI & Quantum Readiness Check. When you use one, we collect:
 
 | Data Type | Examples | Purpose |
 |-----------|----------|---------|
@@ -115,7 +115,9 @@ You do not need an account to use the forms and no-charge online tools on our we
 | The answer | The tool's result, for example "Gap found" or "No gap found in this quick check" | To send you the result and to follow up about it |
 | Abuse prevention | A security check from Cloudflare Turnstile, which sends Cloudflare a check token and your IP address when you submit. Daily-limit counters keyed by a one-way scrambled (salted hash) form of your network address, email address and the domain checked, never the address itself | To tell people from automated programs and apply daily limits. The counters are deleted after 2 days; only totals that identify no one are kept longer |
 
-**Checks of your domain.** A no-charge check reads only what the website or domain shows the public, such as its encryption settings and public DNS records. It does not log in or scan for vulnerabilities. Its terms say exactly what it reads; for the Instant Quantum & AI Readiness Check, see https://hitlai.net/quantum-check/terms/.
+**Checks of your domain.** A no-charge check reads only what the website or domain shows the public, such as its encryption settings and public DNS records. It does not log in or scan for vulnerabilities. Its terms say exactly what it reads; for the Instant AI & Quantum Readiness Check, see https://hitlai.net/quantum-check/terms/.
+
+**Checks of a business you deal with.** After your own check, the Instant AI & Quantum Readiness Check also lets you check the public settings of a business you deal with, such as your bank or accountant. The answer is shown only to you, on the page, and we send no email about it. That business's domain and the answer are kept with your own check's record, under the same retention.
 
 **Where it is kept.** Your lead is kept in two places:
 - the lead store that receives every form on our websites, hosted on Google Cloud;
@@ -123,7 +125,7 @@ You do not need an account to use the forms and no-charge online tools on our we
   - a contact record (your name, email address, and company if you gave it);
   - a record of each form or tool you used (which one, when, the domain you asked about and its result).
 
-**Emails.** When you use a no-charge tool, it shows its answer on the page, and the first email we send is only a link to confirm your email address. Only if you confirm do we email you a copy of the result and follow up with you about our services. Every email about it, including the confirmation email, has an unsubscribe link and a link to delete your data, and none of them tracks opens or clicks. If you unsubscribe, we send you no more marketing or follow-up emails. We keep only what we need to honor your choice, as a marketing consent record (Section 4.1), including a coded marker of your address (not the address itself) so a later form, payment or check doesn't add you back by mistake.
+**Emails.** When you use a no-charge tool, it shows its answer on the page, and the first email we send is only a link to confirm your email address. Only if you confirm do we email you a copy of the result and follow up with you about our services. If you ask to join a list for a future service, we record that request with your lead and may email you about that service. You can unsubscribe or delete your data at any time, and doing so removes your place on the list. Every email about it, including the confirmation email, has an unsubscribe link and a link to delete your data, and none of them tracks opens or clicks. If you unsubscribe, we send you no more marketing or follow-up emails. We keep only what we need to honor your choice, as a marketing consent record (Section 4.1), including a coded marker of your address (not the address itself) so a later form, payment or check doesn't add you back by mistake.
 
 **How long we keep it.**
 - The tool's working copy of what you entered is deleted within 24 hours.
@@ -138,7 +140,7 @@ You do not need an account to use the forms and no-charge online tools on our we
 
 Either way, we delete your lead from both places and confirm the deletion in writing. When you use the delete link, the confirmation email is sent before your address is erased. We keep a record that the deletion happened for up to 30 days, and a coded marker of your address (not the address itself) so we don't add you back by mistake. If you also bought something from us, we keep payment records as the law requires (Section 4.1, Billing Records), without anything linking them to your marketing history.
 
-**What we don't do.** We do not sell this information, publish anyone's results, or name the businesses we check.
+**What we don't do.** We do not sell this information, publish anyone's results, or name the businesses we check. From January 13, 2027, one exception: if at least five visitors from different businesses (all personal email addresses together count as one) check the same business within 90 days, and its latest check found a gap, we may tell that business, in general terms, that several visitors have checked its public settings and which area showed a gap. We never tell it who checked, how many, or anything about the visitors' own businesses.
 
 ---
 
@@ -270,6 +272,7 @@ We retain your information for as long as necessary to provide our Service and f
 | **Analytics Data** | 26 months (aggregated) | Product improvement |
 | **Marketing Consent Records** | Duration of consent + 3 years | Legal compliance |
 | **Website Form and Tool Leads** (Section 1.7) | Working copy: deleted within 24 hours. Unconfirmed email address: deleted after 7 days. Confirmed lead record: 12 months after your last use of a tool or our last contact with you | Service provision and follow-up |
+| **Checks of a business you deal with** (Section 1.7) | Kept with your own check's record, under the same retention as Website Form and Tool Leads (unconfirmed: deleted after 7 days; confirmed: 12 months after your last use or our last contact). No separate store | Showing you the answer; from January 13, 2027, an aggregate notice to that business, counted from confirmed records only |
 
 ### 4.2 Deletion and Anonymization
 
@@ -889,6 +892,8 @@ After receiving notice of material changes:
 ### 15.3 Version History
 
 We maintain a version history of this Privacy Policy. Previous versions are available upon request by emailing support@bodaty.com.
+
+- 2.3 (December 14, 2026): checks of a business you deal with, and lists for a future service you ask to hear about (Section 1.7, 4.1).
 
 ---
 
