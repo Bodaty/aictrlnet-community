@@ -289,6 +289,11 @@ DEFAULT_TOKEN_SCOPES: frozenset = frozenset(
     and s not in {"read:audit", "read:files", "read:conversations", "read:memory"}
 )
 
+# What the OAuth authorization-server metadata advertises (``scopes_supported``): every scope a
+# client may ask for by name, never an administrator scope. A client that requests everything
+# advertised must not end up holding one, whoever clicks Allow.
+ADVERTISED_SCOPES: frozenset = frozenset(ALL_SCOPES - ADMINISTRATOR_SCOPES)
+
 
 def normalize_requested_scopes(scopes: Iterable[str]) -> list:
     """A client's requested scopes as the taxonomy grants them, in the order asked: legacy

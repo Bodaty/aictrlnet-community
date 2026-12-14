@@ -29,6 +29,7 @@ from core.mcp_access import mcp_caller
 from core.tenant_context import get_current_tenant_id
 
 from .protocol import MCPProtocolHandler
+from .scopes import DEFAULT_TOKEN_SCOPES
 from .tools import get_tools_for_edition
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,11 @@ def _require_bearer_or_apikey(request: Request) -> None:
             "X-API-Key header. Cookie-only sessions are not accepted."
         ),
         headers={
+            # scope= is a client's first choice of what to request (MCP authorization spec):
+            # the read-only default set.
             "WWW-Authenticate": (
-                f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource"'
+                f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource", '
+                f'scope="{" ".join(sorted(DEFAULT_TOKEN_SCOPES))}"'
             ),
         },
     )
