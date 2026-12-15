@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.autonomy_audit import audit_autonomy_change
 from core.database import get_db
 from core.security import get_current_active_user
 from api.v1.endpoints._auth_helpers import get_safe_attr, get_safe_tenant_id, is_superuser
@@ -196,12 +197,14 @@ async def update_workflow_autonomy(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
-    existing = await db.execute(
-        select(WorkflowDefinition.tenant_id).where(WorkflowDefinition.id == workflow_id)
-    )
-    tenant_id = existing.scalar_one_or_none()
-    if tenant_id is None:
+    existing = (await db.execute(
+        select(WorkflowDefinition.tenant_id, WorkflowDefinition.autonomy_level,
+               WorkflowDefinition.autonomy_locked)
+        .where(WorkflowDefinition.id == workflow_id).with_for_update()
+    )).one_or_none()
+    if existing is None:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    tenant_id, previous_level, previous_locked = existing
 
     caller_tenant = _safe_tenant(current_user)
     if str(tenant_id) != str(caller_tenant):
@@ -222,6 +225,10 @@ async def update_workflow_autonomy(
     await db.execute(
         update(WorkflowDefinition).where(WorkflowDefinition.id == workflow_id).values(**values)
     )
+    before = {"autonomy_level": previous_level, "autonomy_locked": bool(previous_locked)}
+    audit_autonomy_change(
+        db, scope="workflow", target_id=workflow_id, tenant_id=str(tenant_id),
+        actor_id=get_safe_attr(current_user, "id"), before=before, after={**before, **values}, via="api")
     await db.commit()
     return await get_workflow_autonomy(workflow_id, db=db, current_user=current_user)
 

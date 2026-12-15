@@ -773,14 +773,23 @@ class OnboardingService:
             from aictrlnet_business.models.enhanced_agent import EnhancedAgent  # type: ignore
             from sqlalchemy import select, update as _update
 
+            from core.autonomy_audit import audit_autonomy_change
+
             result = await self.db.execute(
-                select(EnhancedAgent.id).where(EnhancedAgent.human_user_id == config.user_id)
+                select(EnhancedAgent.id, EnhancedAgent.autonomy_level, EnhancedAgent.tenant_id)
+                .where(EnhancedAgent.human_user_id == config.user_id)
             )
-            agent_ids = [row[0] for row in result.all()]
-            if agent_ids:
+            agents = result.all()
+            if agents:
+                # The audit rows first: one that can't be written stops the change.
+                for agent_id, previous, tenant_id in agents:
+                    audit_autonomy_change(
+                        self.db, scope="agent", target_id=agent_id, tenant_id=tenant_id,
+                        actor_id=str(config.user_id), before={"autonomy_level": previous},
+                        after={"autonomy_level": autonomy_level}, via="onboarding")
                 await self.db.execute(
                     _update(EnhancedAgent)
-                    .where(EnhancedAgent.id.in_(agent_ids))
+                    .where(EnhancedAgent.id.in_([a[0] for a in agents]))
                     .values(autonomy_level=autonomy_level)
                 )
         except Exception:
@@ -799,12 +808,27 @@ class OnboardingService:
                     _select(User.is_superuser).where(User.id == str(config.user_id))
                 )).scalar_one_or_none() is True
                 if is_admin:
-                    await self.db.execute(
-                        _update(WorkflowDefinition)
+                    from core.autonomy_audit import audit_autonomy_change
+
+                    unlocked = (await self.db.execute(
+                        _select(WorkflowDefinition.id, WorkflowDefinition.autonomy_level,
+                                WorkflowDefinition.tenant_id)
                         .where(WorkflowDefinition.id.in_(workflow_ids),
                                WorkflowDefinition.autonomy_locked.is_(False))
-                        .values(autonomy_level=autonomy_level)
-                    )
+                    )).all()
+                    for workflow_id, previous, tenant_id in unlocked:
+                        audit_autonomy_change(
+                            self.db, scope="workflow", target_id=workflow_id, tenant_id=tenant_id,
+                            actor_id=str(config.user_id),
+                            before={"autonomy_level": previous, "autonomy_locked": False},
+                            after={"autonomy_level": autonomy_level, "autonomy_locked": False},
+                            via="onboarding")
+                    if unlocked:
+                        await self.db.execute(
+                            _update(WorkflowDefinition)
+                            .where(WorkflowDefinition.id.in_([w[0] for w in unlocked]))
+                            .values(autonomy_level=autonomy_level)
+                        )
                 else:
                     logger.info("onboarding autonomy: not an administrator; workflow dials left as they are")
         except Exception:

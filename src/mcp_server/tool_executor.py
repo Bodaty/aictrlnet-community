@@ -1231,15 +1231,16 @@ async def _handle_set_workflow_autonomy(
     workflow_id = arguments["workflow_id"]
     caller_tenant = get_current_tenant_id()
 
-    wf_tenant = (
+    existing = (
         await db.execute(
-            select(WorkflowDefinition.tenant_id).where(
-                WorkflowDefinition.id == workflow_id
-            )
+            select(WorkflowDefinition.tenant_id, WorkflowDefinition.autonomy_level,
+                   WorkflowDefinition.autonomy_locked)
+            .where(WorkflowDefinition.id == workflow_id).with_for_update()
         )
-    ).scalar_one_or_none()
-    if wf_tenant is None:
+    ).one_or_none()
+    if existing is None:
         raise ToolExecutionError(f"Workflow {workflow_id} not found")
+    wf_tenant, previous_level, previous_locked = existing
     if str(wf_tenant) != str(caller_tenant):
         raise ToolExecutionError("Cross-tenant workflow update denied")
 
@@ -1259,6 +1260,12 @@ async def _handle_set_workflow_autonomy(
         .where(WorkflowDefinition.id == workflow_id)
         .values(**values)
     )
+    from core.autonomy_audit import audit_autonomy_change
+
+    before = {"autonomy_level": previous_level, "autonomy_locked": bool(previous_locked)}
+    audit_autonomy_change(
+        db, scope="workflow", target_id=workflow_id, tenant_id=str(wf_tenant),
+        actor_id=_principal(caller, user_id).user_id, before=before, after={**before, **values}, via="mcp")
     await db.commit()
     return await _handle_get_workflow_autonomy(arguments, db, user_id)
 
@@ -3224,10 +3231,15 @@ async def _handle_set_agent_autonomy(
     except ImportError:
         raise ToolExecutionError("Agent registry requires the Business edition")
 
-    # Direct write, same as the REST endpoint (endpoints/autonomy.py:551) and
-    # the set_workflow_autonomy handler — neither writes an audit row.
+    from core.autonomy_audit import audit_autonomy_change
+    from core.tenant_context import get_current_tenant_id
+
     previous = agent.autonomy_level
     agent.autonomy_level = level
+    audit_autonomy_change(
+        db, scope="agent", target_id=agent.id, tenant_id=get_current_tenant_id(),
+        actor_id=_principal(caller, user_id).user_id, before={"autonomy_level": previous},
+        after={"autonomy_level": level}, via="mcp")
     await db.commit()
     return {"id": str(agent.id), "autonomy_level": level, "previous_autonomy_level": previous}
 

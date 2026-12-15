@@ -60,6 +60,24 @@ def check_autonomy_change(workflow: Any, update_data: Dict[str, Any], is_admin: 
         raise AutonomyChangeForbidden(changed)
 
 
+def audit_workflow_dial_change(db: Any, workflow: Any, update_data: Dict[str, Any],
+                               actor_id: Optional[str], via: str) -> None:
+    """The audit row for a general workflow update that moves the dial or its lock
+    (core.autonomy_audit); nothing when the update leaves both as they are. Call it
+    after check_autonomy_change and before the values are set."""
+    changed = changed_autonomy_fields(workflow, update_data)
+    if not changed:
+        return
+    from core.autonomy_audit import audit_autonomy_change
+
+    before = {"autonomy_level": workflow.autonomy_level, "autonomy_locked": bool(workflow.autonomy_locked)}
+    after = dict(before)
+    for field in changed:
+        after[field] = bool(update_data[field]) if field == "autonomy_locked" else update_data[field]
+    audit_autonomy_change(db, scope="workflow", target_id=workflow.id, tenant_id=workflow.tenant_id,
+                          actor_id=actor_id, before=before, after=after, via=via)
+
+
 def _as_dict(definition: Any) -> Dict[str, Any]:
     if isinstance(definition, str):
         definition = json.loads(definition)
@@ -327,6 +345,7 @@ class WorkflowService:
                     actor_is_admin, actor_id)
             workflow.version += 1
         
+        audit_workflow_dial_change(self.db, workflow, update_data, actor_id, via="service")
         for field, value in update_data.items():
             setattr(workflow, field, value)
         

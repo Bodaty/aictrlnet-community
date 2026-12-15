@@ -60,6 +60,7 @@ from services.workflow import (
     DefinitionChangeForbidden,
     PhiDefinitionChangeForbidden,
     WorkflowService,
+    audit_workflow_dial_change,
     check_autonomy_change,
     check_definition_change,
     merge_definition_update,
@@ -865,6 +866,7 @@ async def update_workflow(
     metadata_backed = {"status", "category", "is_template", "template_id"}
     metadata_updates = {f: v for f, v in update_data.items() if f in metadata_backed}
 
+    audit_workflow_dial_change(db, workflow, update_data, get_safe_user_id(current_user), via="api")
     for field, value in update_data.items():
         if field not in metadata_backed:
             setattr(workflow, field, value)

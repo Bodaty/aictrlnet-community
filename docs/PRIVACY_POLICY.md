@@ -2,7 +2,7 @@
 
 **Effective Date:** May 1, 2026
 **Last Updated:** December 14, 2026
-**Version:** 2.3
+**Version:** 2.4
 
 ---
 
@@ -424,7 +424,7 @@ We have collected the following categories of personal information in the past 1
 | Identifiers | Name, email, IP address | Yes | No | Yes: cookie and device identifiers and IP address from visits to our website pages, through the Meta pixel (Section 8.7). Not names or email addresses |
 | Customer Records | Payment information, account data | Yes | No | No |
 | Commercial Information | Subscription history, usage records | Yes | No | No |
-| Internet Activity | Browsing history, interactions | Yes | No | Yes: pages viewed on our website, the link or campaign that brought you, and clicks on buy buttons, through the Meta pixel (Section 8.7). Not the contents of forms |
+| Internet Activity | Browsing history, interactions | Yes | No | Yes: pages viewed on our website, the link or campaign that brought you, and the steps you take on our pages (Section 8.7), through the Meta pixel. Not the contents of forms |
 | Geolocation Data | Approximate location from IP | Yes | No | No |
 | Professional Information | Job title, company name | Yes | No | No |
 | Inferences | Preferences, behavior patterns | Yes | No | No |
@@ -477,7 +477,7 @@ These ADMT-specific rights are in addition to, and do not replace, the general C
 
 ### 7.6 Do Not Sell or Share My Personal Information
 
-We do not sell personal information. When you visit our website pages, the Meta pixel sends Meta website visit data (cookie and device identifiers, IP address, pages viewed, the link or campaign that brought you, and clicks on buy buttons) so we can measure our ads and show them to people who have visited our pages. This is sharing for cross-context behavioral advertising. It does not include your name, email address or anything you type into a form.
+We do not sell personal information. When you visit our website pages, the Meta pixel sends Meta website visit data (cookie and device identifiers, IP address, pages viewed, the link or campaign that brought you, and the steps you take on our pages, which Section 8.7 lists) so we can measure our ads and show them to people who have visited our pages. This is sharing for cross-context behavioral advertising. It does not include your name, email address or anything you type into a form.
 
 To opt out of this sharing:
 - Use the "Your privacy choices" link at the bottom of our website pages. Your browser remembers the choice, and our pages then load neither Google Analytics nor the Meta pixel.
@@ -553,7 +553,7 @@ In addition to cookies, we may use:
 
 Sections 8.3 to 8.5 describe the Service. Our public web pages, including hitlai.net, work differently:
 - **What they use.** They use Google Analytics 4 and the Meta pixel, which set cookies. Google Analytics measures visits. The Meta pixel measures our ads and lets us show our ads on Meta's services to people who have visited our pages. This is sharing for cross-context behavioral advertising (Section 7.6). Meta also uses this data under its own terms and privacy policy.
-- **What these tools receive.** They receive cookie and device identifiers, your IP address, the pages you view, the link or campaign that brought you, clicks on buy buttons, and the fact that a form was submitted.
+- **What these tools receive.** They receive cookie and device identifiers, your IP address, the pages you view, the link or campaign that brought you, and the steps you take on our pages: how far down a page you scroll; when a form comes into view, when you start it and when you submit it; whether the security check passed and, if a check couldn't run, the reason (for example, which field to fix); a free check's result as a category, such as "gap found", which offer you click after it, and whether you share the check; and clicks on buy buttons, with any promo code in the link. Google Analytics also receives when you start and complete a purchase, with the product and its price. Meta receives clicks on buy buttons but not checkout or purchase details.
 - **What they don't receive.** Google and Meta receive no name, email address or other text you type into a form.
 - **Your choices.** If your browser sends a Global Privacy Control or Do Not Track signal, or you have opted out with the "Your privacy choices" link at the bottom of our website pages, these pages load neither tool. They do not show a cookie banner.
 
@@ -893,6 +893,7 @@ After receiving notice of material changes:
 
 We maintain a version history of this Privacy Policy. Previous versions are available upon request by emailing support@bodaty.com.
 
+- 2.4 (December 14, 2026): clarification. Lists in more detail the website steps our analytics tools receive (Sections 7.1, 7.6, 8.7). The same tools and recipients; no new personal information, and still nothing you type into a form.
 - 2.3 (December 14, 2026): checks of a business you deal with, and lists for a future service you ask to hear about (Section 1.7, 4.1).
 
 ---
