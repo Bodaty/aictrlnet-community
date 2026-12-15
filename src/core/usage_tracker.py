@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 from collections import defaultdict
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, func
+from sqlalchemy import select, and_, func, text
 from sqlalchemy.exc import IntegrityError
 
 from core.config import get_settings
@@ -145,18 +145,24 @@ class UsageTracker:
     async def _flush_metrics(self, db: AsyncSession, buffer_copy: Dict[str, Any]):
         """Persist a copied buffer to the given session."""
         from models.enforcement import UsageMetric
-        import uuid
+
+        # A metric is kept for any tenant the tenants table holds, whatever its id looks like
+        # (default-tenant and named tenants included). The check runs on the session the metrics
+        # are written on: bound to the metric's tenant, row-level security shows it that tenant's
+        # own row and no other, so no admin session is involved.
+        known: Dict[str, bool] = {}
+        unknown: Dict[str, int] = defaultdict(int)
 
         for key, metrics in buffer_copy.items():
             tenant_id, metric_type = key.split(":", 1)
 
             try:
-                # Validate tenant_id is a valid UUID
-                try:
-                    uuid.UUID(tenant_id)
-                except ValueError:
-                    # Skip metrics with invalid tenant_id (like 'default-tenant')
-                    logger.debug(f"Skipping metric with invalid tenant_id: {tenant_id}")
+                if tenant_id not in known:
+                    known[tenant_id] = (await db.execute(
+                        text("SELECT 1 FROM tenants WHERE id = :t"), {"t": tenant_id}
+                    )).first() is not None
+                if not known[tenant_id]:
+                    unknown[tenant_id] += int(metrics.get("count", 1))
                     continue
 
                 # Aggregate metadata if present
@@ -185,6 +191,9 @@ class UsageTracker:
             except Exception as e:
                 await db.rollback()
                 logger.error(f"Error saving metric {key}: {e}")
+
+        for tenant_id, count in unknown.items():
+            logger.warning("Usage metrics for an unknown tenant were not recorded: %s (%d events)", tenant_id, count)
     
     async def get_usage_summary(
         self,
