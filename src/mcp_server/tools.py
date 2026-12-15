@@ -2462,7 +2462,7 @@ ENTERPRISE_TOOLS = [
         "name": "query_analytics",
         "description": (
             "Execute an analytics query across tasks, workflows, agents, "
-            "resource usage, API calls, or errors. Flexible filter/group-by. "
+            "resource usage, API calls, or errors, for the caller's own tenant. "
             "Enterprise tier."
         ),
         "inputSchema": {
@@ -2470,11 +2470,15 @@ ENTERPRISE_TOOLS = [
             "properties": {
                 "metric_type": {
                     "type": "string",
-                    "description": "task | workflow | agent | resource | api | error | cost",
+                    "enum": ["task", "workflow", "agent", "resource", "api", "error"],
                 },
                 "filters": {"type": "object"},
                 "group_by": {"type": "array", "items": {"type": "string"}},
-                "time_range": {"type": "string", "description": "e.g. 24h, 7d, 30d, 90d"},
+                "time_range": {
+                    "type": "string",
+                    "enum": ["1h", "24h", "7d", "30d", "90d", "365d"],
+                    "description": "Defaults to 7d.",
+                },
             },
             "required": ["metric_type"],
         },

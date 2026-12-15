@@ -4036,31 +4036,55 @@ def _enterprise_pending(feature: str) -> Dict[str, Any]:
 # ---- Analytics ----
 
 
+# The tool's time_range and metric_type words, onto the analytics service's enums.
+_ANALYTICS_TIME_RANGES = {
+    "1h": "hour", "hour": "hour",
+    "24h": "day", "1d": "day", "day": "day",
+    "7d": "week", "week": "week",
+    "30d": "month", "month": "month",
+    "90d": "quarter", "quarter": "quarter",
+    "365d": "year", "1y": "year", "year": "year",
+}
+_ANALYTICS_METRICS = {
+    "task": "task_completion", "workflow": "workflow_execution", "agent": "agent_performance",
+    "resource": "resource_usage", "api": "api_calls", "error": "error_rate",
+}
+
+
 async def _handle_query_analytics(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str, caller: Any = None
 ) -> Dict[str, Any]:
     _ensure_enterprise_sys_path()
     try:
         from aictrlnet_enterprise.services.analytics import AnalyticsService
+        from schemas.analytics import AnalyticsQuery, AnalyticsTimeRange, MetricType
     except Exception:
         return _enterprise_pending("analytics")
 
-    svc = AnalyticsService(db)
-    try:
-        result = await svc.query_analytics(
-            metric_type=arguments["metric_type"],
-            filters=arguments.get("filters") or {},
-            group_by=arguments.get("group_by") or [],
-            time_range=arguments.get("time_range", "7d"),
-        )
-    except TypeError:
-        # Service signature may use a different arg name
-        result = await svc.query_analytics(arguments)
-    if hasattr(result, "model_dump"):
-        return result.model_dump()
-    if hasattr(result, "dict"):
-        return result.dict()
-    return {"result": result}
+    # The caller's own tenant, never one named in the arguments.
+    tenant_id = getattr(caller, "tenant_id", None)
+    if not tenant_id:
+        raise ToolExecutionError("query_analytics needs a caller with a tenant")
+
+    metric = str(arguments.get("metric_type") or "").strip().lower()
+    metric = _ANALYTICS_METRICS.get(metric, metric)
+    window = str(arguments.get("time_range") or "7d").strip().lower()
+    if metric not in _ANALYTICS_METRICS.values():  # cost and custom have no query behind them
+        raise ToolExecutionError(
+            f"Unknown metric_type {arguments.get('metric_type')!r}; use one of: "
+            + ", ".join(sorted(_ANALYTICS_METRICS)))
+    if window not in _ANALYTICS_TIME_RANGES:
+        raise ToolExecutionError(
+            f"Unknown time_range {arguments.get('time_range')!r}; use one of: 1h, 24h, 7d, 30d, 90d, 365d")
+
+    query = AnalyticsQuery(
+        metric_type=MetricType(metric),
+        time_range=AnalyticsTimeRange(_ANALYTICS_TIME_RANGES[window]),
+        filters=arguments.get("filters") or None,
+        group_by=arguments.get("group_by") or None,
+    )
+    result = await AnalyticsService(db).query_analytics(query, tenant_id=tenant_id)
+    return result.model_dump(mode="json")
 
 
 async def _handle_get_dashboard_metrics(
@@ -4565,6 +4589,7 @@ _CALLER_AWARE_TOOLS = frozenset({
     "discover_federated_capabilities",
     "get_cross_tenant_insights",
     "list_tenants",
+    "query_analytics",
 })
 
 

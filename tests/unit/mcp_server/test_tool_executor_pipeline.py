@@ -109,7 +109,7 @@ def _register_test_tools(monkeypatch):
     implementation to a no-side-effects stub for the duration of the
     test so the pipeline-ordering assertions stay deterministic.
     """
-    async def _ok(args, db, user_id):
+    async def _ok(args, db, user_id, **_):
         return {"ok": True, "args": args, "user_id": user_id}
 
     for name in (
@@ -370,7 +370,7 @@ async def test_an_oauth2_token_holding_the_tools_scope_may_call_it():
 
 @pytest.mark.asyncio
 async def test_a_tool_that_declares_no_scope_is_closed_to_keys_and_tokens(monkeypatch):
-    async def _ok(args, db, user_id):
+    async def _ok(args, db, user_id, **_):
         return {"ok": True}
     monkeypatch.setitem(tool_executor.TOOL_HANDLERS, "unlisted_tool", _ok)
     monkeypatch.delitem(tool_executor.TOOL_SCOPES, "unlisted_tool", raising=False)
