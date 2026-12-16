@@ -2462,7 +2462,7 @@ ENTERPRISE_TOOLS = [
         "name": "query_analytics",
         "description": (
             "Execute an analytics query across tasks, workflows, agents, "
-            "resource usage, API calls, or errors, for the caller's own tenant. "
+            "API calls, or errors, for the caller's own tenant. "
             "Enterprise tier."
         ),
         "inputSchema": {
@@ -2470,7 +2470,7 @@ ENTERPRISE_TOOLS = [
             "properties": {
                 "metric_type": {
                     "type": "string",
-                    "enum": ["task", "workflow", "agent", "resource", "api", "error"],
+                    "enum": ["task", "workflow", "agent", "api", "error"],
                 },
                 "filters": {"type": "object"},
                 "group_by": {"type": "array", "items": {"type": "string"}},
@@ -2494,14 +2494,22 @@ ENTERPRISE_TOOLS = [
     {
         "name": "get_metric_trends",
         "description": (
-            "Trend data for a given metric type over a time range. Good "
-            "for dashboards, anomaly detection, CFO reporting."
+            "Trend data for a metric over a time range, for the caller's own "
+            "tenant. A metric with no trend computed yet answers "
+            "{measured: false, metric, reason}."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "metric_type": {"type": "string"},
-                "time_range": {"type": "string", "default": "30d"},
+                "metric_type": {
+                    "type": "string",
+                    "enum": ["task", "workflow", "agent", "api", "error"],
+                },
+                "time_range": {
+                    "type": "string",
+                    "enum": ["1h", "24h", "7d", "30d", "90d", "365d"],
+                    "description": "Defaults to 30d.",
+                },
             },
             "required": ["metric_type"],
         },

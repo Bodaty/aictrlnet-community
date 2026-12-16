@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import get_settings
 from core.mcp_access import MCPCaller, can_read, can_use
-from core.tenant_context import DEFAULT_TENANT_ID, get_tenant_id_or_none
+from core.tenant_context import DEFAULT_TENANT_ID, TenantContext, get_tenant_id_or_none
 
 from . import observability, self_server
 from .metering import (
@@ -163,7 +163,38 @@ async def execute_tool(
     caller: Optional[Any] = None,
     token_scopes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Execute an MCP tool through the full pipeline.
+    """Execute an MCP tool for its caller's tenant.
+
+    The tenant is the caller's (``caller.tenant_id``); a platform superuser may act in the tenant the call
+    names (``tenant_id``), as on the REST routes. The tenant context is bound to it for the whole call and
+    restored after, so a handler that reads ``get_current_tenant_id()`` reads that tenant whatever bound
+    the request, or left a context behind. A call with no tenant, or a member's call naming a tenant other
+    than its own, is refused: nothing falls back to the default tenant.
+    """
+    acts_anywhere = caller is None or bool(getattr(caller, "is_superuser", False))
+    tenant = tenant_id if (acts_anywhere and tenant_id) else getattr(caller, "tenant_id", None)
+    if not tenant:
+        raise ToolExecutionError(f"{tool_name} needs a caller with a tenant")
+    if tenant_id and str(tenant_id) != str(tenant):
+        raise ToolExecutionError(f"{tool_name} was called for a tenant other than its caller's")
+    with TenantContext(str(tenant)):
+        return await _execute_tool_for_tenant(
+            tool_name, arguments, db, user_id, api_key=api_key, tenant_id=str(tenant),
+            plan_service=plan_service, caller=caller, token_scopes=token_scopes)
+
+
+async def _execute_tool_for_tenant(
+    tool_name: str,
+    arguments: Dict[str, Any],
+    db: AsyncSession,
+    user_id: str,
+    api_key: Optional[Any] = None,
+    tenant_id: Optional[str] = None,
+    plan_service: Optional[PlanService] = None,
+    caller: Optional[Any] = None,
+    token_scopes: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Execute an MCP tool through the full pipeline, the tenant context already bound to ``tenant_id``.
 
     ``caller`` is the authenticated principal, needed by the tools that act on
     MCP server rows. A missing one becomes a plain owner with this ``user_id``,
@@ -1127,7 +1158,7 @@ async def _handle_get_workflow_autonomy(
 
     resolver = CommunityAutonomyResolver(db)
     resolved = await resolver.resolve(
-        tenant_id=tenant_id or (str(wf_tenant) if wf_tenant else None) or DEFAULT_TENANT_ID,
+        tenant_id=tenant_id,  # execute_tool binds the caller's tenant
         user_id=user_id,
         workflow_id=workflow_id,
     )
@@ -2169,7 +2200,7 @@ async def _handle_list_violations(
     from core.tenant_context import get_current_tenant_id
 
     svc = GovernanceService(db)
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     violations = await svc.list_violations(
         skip=int(arguments.get("offset", 0)),
         limit=min(int(arguments.get("limit", 100)), 1000),
@@ -4045,10 +4076,27 @@ _ANALYTICS_TIME_RANGES = {
     "90d": "quarter", "quarter": "quarter",
     "365d": "year", "1y": "year", "year": "year",
 }
+# Resource usage and cost are not offered: nothing records them yet (schemas.analytics.NotMeasured).
 _ANALYTICS_METRICS = {
     "task": "task_completion", "workflow": "workflow_execution", "agent": "agent_performance",
-    "resource": "resource_usage", "api": "api_calls", "error": "error_rate",
+    "api": "api_calls", "error": "error_rate",
 }
+
+
+def _analytics_words(arguments: Dict[str, Any], default_window: str):
+    """The analytics tools' metric and time range, normalized to the service's words; any other word is
+    refused by name."""
+    metric = str(arguments.get("metric_type") or "").strip().lower()
+    metric = _ANALYTICS_METRICS.get(metric, metric)
+    window = str(arguments.get("time_range") or default_window).strip().lower()
+    if metric not in _ANALYTICS_METRICS.values():
+        raise ToolExecutionError(
+            f"Unknown metric_type {arguments.get('metric_type')!r}; use one of: "
+            + ", ".join(sorted(_ANALYTICS_METRICS)))
+    if window not in _ANALYTICS_TIME_RANGES:
+        raise ToolExecutionError(
+            f"Unknown time_range {arguments.get('time_range')!r}; use one of: 1h, 24h, 7d, 30d, 90d, 365d")
+    return metric, _ANALYTICS_TIME_RANGES[window]
 
 
 async def _handle_query_analytics(
@@ -4066,20 +4114,11 @@ async def _handle_query_analytics(
     if not tenant_id:
         raise ToolExecutionError("query_analytics needs a caller with a tenant")
 
-    metric = str(arguments.get("metric_type") or "").strip().lower()
-    metric = _ANALYTICS_METRICS.get(metric, metric)
-    window = str(arguments.get("time_range") or "7d").strip().lower()
-    if metric not in _ANALYTICS_METRICS.values():  # cost and custom have no query behind them
-        raise ToolExecutionError(
-            f"Unknown metric_type {arguments.get('metric_type')!r}; use one of: "
-            + ", ".join(sorted(_ANALYTICS_METRICS)))
-    if window not in _ANALYTICS_TIME_RANGES:
-        raise ToolExecutionError(
-            f"Unknown time_range {arguments.get('time_range')!r}; use one of: 1h, 24h, 7d, 30d, 90d, 365d")
+    metric, window = _analytics_words(arguments, "7d")
 
     query = AnalyticsQuery(
         metric_type=MetricType(metric),
-        time_range=AnalyticsTimeRange(_ANALYTICS_TIME_RANGES[window]),
+        time_range=AnalyticsTimeRange(window),
         filters=arguments.get("filters") or None,
         group_by=arguments.get("group_by") or None,
     )
@@ -4098,7 +4137,7 @@ async def _handle_get_dashboard_metrics(
         return _enterprise_pending("analytics")
 
     svc = AnalyticsService(db)
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     result = await svc.get_dashboard_metrics(tenant_id=tenant_id)
     if hasattr(result, "model_dump"):
         return result.model_dump()
@@ -4108,32 +4147,26 @@ async def _handle_get_dashboard_metrics(
 
 
 async def _handle_get_metric_trends(
-    arguments: Dict[str, Any], db: AsyncSession, user_id: str
+    arguments: Dict[str, Any], db: AsyncSession, user_id: str, caller: Any = None
 ) -> Dict[str, Any]:
     _ensure_enterprise_sys_path()
     try:
         from aictrlnet_enterprise.services.analytics import AnalyticsService
-        from core.tenant_context import get_current_tenant_id
+        from schemas.analytics import AnalyticsTimeRange, MetricType, NotMeasuredError
     except Exception:
         return _enterprise_pending("analytics")
 
-    svc = AnalyticsService(db)
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
-    method = (
-        getattr(svc, "get_trend_data", None) or getattr(svc, "get_trends", None)
-    )
-    if not method:
-        return _enterprise_pending("analytics.trends")
-    result = await method(
-        metric_type=arguments["metric_type"],
-        time_range=arguments.get("time_range", "30d"),
-        tenant_id=tenant_id,
-    )
-    if hasattr(result, "model_dump"):
-        return result.model_dump()
-    if hasattr(result, "dict"):
-        return result.dict()
-    return {"trends": result}
+    # The caller's own tenant, never the request context's or default-tenant.
+    tenant_id = getattr(caller, "tenant_id", None)
+    if not tenant_id:
+        raise ToolExecutionError("get_metric_trends needs a caller with a tenant")
+    metric, window = _analytics_words(arguments, "30d")
+    try:
+        trends = await AnalyticsService(db).get_trend_data(
+            metric_type=MetricType(metric), time_range=AnalyticsTimeRange(window), tenant_id=tenant_id)
+    except NotMeasuredError as e:
+        return e.answer().model_dump(mode="json")
+    return {"trends": [point.model_dump(mode="json") for point in trends]}
 
 
 # ---- Audit ----
@@ -4151,7 +4184,7 @@ async def _handle_get_audit_logs(
     except Exception:
         return _enterprise_pending("audit")
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
 
     def _parse(d):
         if not d:
@@ -4194,7 +4227,7 @@ async def _handle_get_audit_summary(
     except Exception:
         return _enterprise_pending("audit")
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     days = max(1, min(int(arguments.get("days", 7)), 90))
     result = await AuditService.get_audit_summary(
         db=db, tenant_id=tenant_id, days=days
@@ -4590,6 +4623,7 @@ _CALLER_AWARE_TOOLS = frozenset({
     "get_cross_tenant_insights",
     "list_tenants",
     "query_analytics",
+    "get_metric_trends",
 })
 
 
@@ -5739,7 +5773,7 @@ async def _handle_get_activity_timeline(
 
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     limit = min(int(arguments.get("limit", 100)), 500)
     event_types = arguments.get("event_types") or [
         "workflow_execution",
@@ -5790,7 +5824,7 @@ async def _handle_get_operations_status(
 
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     counts = {}
     for label, sql in (
         ("workflows_active", "SELECT COUNT(*) FROM workflow_executions WHERE tenant_id = :t AND status IN ('running','pending')"),
@@ -5918,7 +5952,7 @@ async def _handle_list_slas(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     sql = "SELECT id, name, resource_type, metric, target_value, enabled FROM mcp_slas WHERE tenant_id = :t"
     if arguments.get("enabled_only", True):
         sql += " AND enabled = true"
@@ -5964,7 +5998,7 @@ async def _handle_get_sla_violations(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     conds = ["tenant_id = :t"]
     params: Dict[str, Any] = {"t": tenant_id}
     if "resolved" in arguments:
@@ -5992,7 +6026,7 @@ async def _handle_get_sla_metrics(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     period = arguments.get("period", "month")
     interval_map = {"day": "1 day", "week": "7 days", "month": "30 days"}
     interval = interval_map.get(period, "30 days")
@@ -6117,7 +6151,7 @@ async def _handle_list_roles(
 ) -> Dict[str, Any]:
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     rows = (await db.execute(
         text("SELECT id, name, description, is_system FROM mcp_roles WHERE tenant_id = :t"),
         {"t": tenant_id},
@@ -6235,7 +6269,7 @@ async def _handle_revoke_role(
     from sqlalchemy import text
     from core.tenant_context import get_current_tenant_id
 
-    tenant_id = get_current_tenant_id() or DEFAULT_TENANT_ID
+    tenant_id = get_current_tenant_id()
     await _require_role_admin(db, user_id, tenant_id)
     try:
         await db.execute(

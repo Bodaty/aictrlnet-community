@@ -1,6 +1,6 @@
 """Analytics schemas."""
 
-from typing import List, Optional, Dict, Any
+from typing import List, Literal, Optional, Dict, Any
 from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict
 from enum import Enum
@@ -63,6 +63,30 @@ class AnalyticsResponse(BaseModel):
     metadata: Dict[str, Any]
 
 
+class NotMeasured(BaseModel):
+    """The one answer for an analytics read that has nothing to measure, on REST (HTTP 200) and MCP alike.
+
+    An empty series or a zero would read as "none happened"; this says the platform doesn't record it
+    (yet), and why. Only this answer carries ``measured``: a normal answer is the usual model, without it.
+    """
+    measured: Literal[False] = False
+    metric: str = Field(..., description="The metric that was asked for")
+    reason: str = Field(..., description="Why there is no data: what would record it")
+
+
+class NotMeasuredError(Exception):
+    """Raised by an analytics read with no source for the metric; the API and MCP layers answer
+    ``NotMeasured`` with its metric and reason."""
+
+    def __init__(self, metric: str, reason: str):
+        super().__init__(f"{metric} is not measured: {reason}")
+        self.metric = metric
+        self.reason = reason
+
+    def answer(self) -> NotMeasured:
+        return NotMeasured(metric=self.metric, reason=self.reason)
+
+
 # Dashboard schemas
 
 class DashboardMetrics(BaseModel):
@@ -123,7 +147,7 @@ class UsageMetrics(BaseModel):
     users_count: int
     workflows_count: int
     tasks_count: int
-    storage_gb: float
+    storage_gb: Optional[float] = None  # not measured yet
     api_calls_count: int
     compute_hours: Optional[float] = None  # not measured yet
     bandwidth_gb: Optional[float] = None  # not measured yet
