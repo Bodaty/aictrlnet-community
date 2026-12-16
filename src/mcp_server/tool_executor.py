@@ -85,6 +85,36 @@ def _require(arguments: Dict[str, Any], *fields: str) -> None:
         )
 
 
+async def _require_tenant_row(db: AsyncSession, model: Any, row_id: Any, what: str) -> None:
+    """Refuse a row of another tenant before a tool reads, runs or changes it by id.
+
+    Row-level security hides other tenants' rows only on a session it scopes; a tool can be handed an
+    admin session, so the tenant is checked here, against the one ``execute_tool`` bound for the call
+    (a superuser's is the tenant the call names). Another tenant's row answers "not found", like a
+    missing one."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from core.tenant_context import get_current_tenant_id
+
+    try:
+        wants_uuid = model.__table__.c.id.type.python_type is uuid.UUID
+    except NotImplementedError:
+        wants_uuid = False
+    key: Any = row_id
+    if wants_uuid:
+        try:
+            key = uuid.UUID(str(row_id))
+        except ValueError:
+            raise ToolExecutionError(f"{what} {row_id} not found") from None
+    found = (await db.execute(
+        select(model.id).where(model.id == key, model.tenant_id == get_current_tenant_id())
+    )).scalar_one_or_none()
+    if found is None:
+        raise ToolExecutionError(f"{what} {row_id} not found")
+
+
 class ScopeError(Exception):
     pass
 
@@ -709,8 +739,10 @@ async def _handle_get_workflow(
 async def _handle_execute_workflow(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    from models.community_complete import WorkflowDefinition
     from services.workflow_service import WorkflowService
 
+    await _require_tenant_row(db, WorkflowDefinition, arguments["workflow_id"], "Workflow")
     svc = WorkflowService(db)
     # Pass dry_run through. WorkflowService composes with
     # dry_run_interceptor.resolve_dry_run, which OR-merges request /
@@ -740,8 +772,10 @@ async def _handle_execute_workflow(
 async def _handle_get_execution_status(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    from models.workflow_execution import WorkflowExecution
     from services.workflow_execution import WorkflowExecutionService
 
+    await _require_tenant_row(db, WorkflowExecution, arguments["execution_id"], "Execution")
     svc = WorkflowExecutionService(db)
     details = await svc.get_execution_details(arguments["execution_id"])
     if not details:
@@ -1149,7 +1183,7 @@ async def _handle_get_workflow_autonomy(
                 WorkflowDefinition.autonomy_level,
                 WorkflowDefinition.autonomy_locked,
                 WorkflowDefinition.tenant_id,
-            ).where(WorkflowDefinition.id == workflow_id)
+            ).where(WorkflowDefinition.id == workflow_id, WorkflowDefinition.tenant_id == tenant_id)
         )
     ).one_or_none()
     if row is None:
@@ -1184,6 +1218,7 @@ async def _handle_preview_autonomy(
     import json as _json
     from sqlalchemy import select
 
+    from core.tenant_context import get_current_tenant_id
     from models.community_complete import WorkflowDefinition
     from services.autonomy_taxonomy import (
         level_to_auto_approve_threshold,
@@ -1199,7 +1234,8 @@ async def _handle_preview_autonomy(
     definition = (
         await db.execute(
             select(WorkflowDefinition.definition).where(
-                WorkflowDefinition.id == workflow_id
+                WorkflowDefinition.id == workflow_id,
+                WorkflowDefinition.tenant_id == get_current_tenant_id(),
             )
         )
     ).scalar_one_or_none()
@@ -2455,11 +2491,13 @@ async def _handle_list_tasks(
     from services.task_service import TaskService
 
     svc = TaskService(db)
-    filters = {}
+    from core.tenant_context import get_current_tenant_id
+
+    filters = {"tenant_id": get_current_tenant_id()}
     if arguments.get("status"):
         filters["status"] = arguments["status"]
     tasks = await svc.list_tasks(
-        filters=filters or None,
+        filters=filters,
         limit=min(int(arguments.get("limit", 100)), 500),
         offset=int(arguments.get("offset", 0)),
     )
@@ -2469,8 +2507,10 @@ async def _handle_list_tasks(
 async def _handle_get_task(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    from models.community_complete import Task
     from services.task_service import TaskService
 
+    await _require_tenant_row(db, Task, arguments["task_id"], "Task")
     svc = TaskService(db)
     task = await svc.get_task(arguments["task_id"])
     if not task:
@@ -2482,8 +2522,10 @@ async def _handle_update_task(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
     from core.exceptions import NotFoundError
+    from models.community_complete import Task
     from services.task_service import TaskService
 
+    await _require_tenant_row(db, Task, arguments["task_id"], "Task")
     svc = TaskService(db)
     try:
         task = await svc.update_task(
@@ -2504,8 +2546,10 @@ async def _handle_complete_task(
     from datetime import datetime
 
     from core.exceptions import NotFoundError
+    from models.community_complete import Task
     from services.task_service import TaskService
 
+    await _require_tenant_row(db, Task, arguments["task_id"], "Task")
     svc = TaskService(db)
     meta = {"completed_at": datetime.utcnow().isoformat()}
     if arguments.get("result") is not None:
@@ -3001,6 +3045,10 @@ async def _handle_upload_file(
         raw = base64.b64decode(encoded, validate=True)
     except Exception as e:
         raise ToolExecutionError("Invalid base64 content") from None
+    if arguments.get("workflow_id"):
+        from models.community_complete import WorkflowDefinition
+
+        await _require_tenant_row(db, WorkflowDefinition, arguments["workflow_id"], "Workflow")
     try:
         staged = await stage_upload(
             db, user_id, arguments["filename"], arguments.get("content_type"), raw,
@@ -3283,10 +3331,16 @@ async def _handle_execute_agent(
 
     # Business executor when present (memory, tools, framework routing);
     # Community's basic executor otherwise. Same execute_agent signature.
+    from core.tenant_context import get_current_tenant_id
+
+    # The Business executor looks the agent up again by name: limit that to the caller's tenant (and
+    # the platform's system agents), so another tenant's agent of the same name never runs.
+    scope: Dict[str, Any] = {}
     try:
         from aictrlnet_business.services.agent_execution_enhanced import (  # type: ignore
             EnhancedAgentExecutor as _Executor,
         )
+        scope = {"tenant_id": get_current_tenant_id()}
     except ImportError:
         from services.agent_execution_basic import BasicAgentExecutor as _Executor
 
@@ -3302,6 +3356,7 @@ async def _handle_execute_agent(
         user_id=user_id,
         agent_name=agent.name,
         task=task,
+        **scope,
     )
     payload = result if isinstance(result, dict) else {"result": str(result)}
     payload["agent_id"] = str(agent.id)
@@ -3799,13 +3854,15 @@ async def _handle_get_company_automation_status(
         from aictrlnet_business.models.company_automation import (  # type: ignore
             CompanyActivationPlan,
         )
+        from core.tenant_context import get_current_tenant_id
     except Exception:
         return {"status": "unavailable", "available": False}
 
     plan = (
         await db.execute(
             select(CompanyActivationPlan).where(
-                CompanyActivationPlan.id == arguments["plan_id"]
+                CompanyActivationPlan.id == arguments["plan_id"],
+                CompanyActivationPlan.tenant_id == get_current_tenant_id(),
             )
         )
     ).scalar_one_or_none()
@@ -5576,6 +5633,9 @@ async def _handle_get_pod_status(
     method = getattr(svc, "get_pod_status", None) or getattr(svc, "get_pod", None)
     if not method:
         return {"status": "feature_pending", "available": False}
+    from aictrlnet_business.models.pod_swarm import AgentPod  # type: ignore
+
+    await _require_tenant_row(db, AgentPod, arguments["pod_id"], "Pod")
     result = await method(pod_id=arguments["pod_id"])
     return {"pod": _pa_dump(result)}
 
@@ -5645,6 +5705,10 @@ async def _handle_set_framework_priority(
 async def _handle_get_execution_framework_trace(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
+    from models.workflow_execution import WorkflowExecution
+
+    _require(arguments, "execution_id")
+    await _require_tenant_row(db, WorkflowExecution, arguments["execution_id"], "Execution")
     # Look up execution record; frameworks-used would be in metadata
     try:
         from sqlalchemy import text
@@ -6623,7 +6687,26 @@ async def _handle_share_resource_with_peer(
 async def _handle_list_template_versions(
     arguments: Dict[str, Any], db: AsyncSession, user_id: str
 ) -> Dict[str, Any]:
-    from sqlalchemy import text
+    import uuid
+
+    from sqlalchemy import select, text
+
+    from models.workflow_templates import WorkflowTemplate
+    from services.workflow_template_service import create_workflow_template_service
+
+    # mcp_template_versions has no tenant column: the template's own access rule (public, system,
+    # owner, or shared with the caller) is the only check, as for the template itself.
+    template_id = arguments["template_id"]
+    try:
+        key = uuid.UUID(str(template_id))
+    except ValueError:
+        raise ToolExecutionError(f"Template {template_id} not found") from None
+    template = (await db.execute(
+        select(WorkflowTemplate).where(WorkflowTemplate.id == key)
+    )).scalar_one_or_none()
+    if template is None or not await create_workflow_template_service()._can_access_template(
+            db, template, user_id):
+        raise ToolExecutionError(f"Template {template_id} not found")
     rows = (await db.execute(
         text("SELECT version, change_summary, created_by, created_at FROM mcp_template_versions WHERE template_id = :t ORDER BY version DESC"),
         {"t": arguments["template_id"]},

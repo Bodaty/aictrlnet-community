@@ -112,6 +112,8 @@ class TaskService:
         if filters:
             if filters.get('status'):
                 query = query.where(Task.status == filters['status'])
+            if filters.get('tenant_id'):
+                query = query.where(Task.tenant_id == filters['tenant_id'])
 
         query = query.limit(limit).offset(offset)
         result = await self.db.execute(query)

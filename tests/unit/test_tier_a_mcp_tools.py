@@ -74,7 +74,6 @@ KNOWN_DEAD = {
     "generate_signed_file_url": "A-30",
     "get_cost_analytics": "A-30",
     "get_delegation_chain": "A-30",
-    "get_execution_framework_trace": "A-30",
     "get_notification_preferences": "A-30",
     "get_platform_cost_estimate": "A-30",
     "list_resource_pools": "A-30",
