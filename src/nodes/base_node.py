@@ -2,10 +2,13 @@
 
 import asyncio
 import logging
+import math
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import time
+
+import httpx
 
 from .models import NodeConfig, NodeStatus, NodeInstance, NodeExecutionResult
 from .capacity import run_with_deadline
@@ -27,6 +30,21 @@ from adapters.models import AdapterRequest
 
 
 logger = logging.getLogger(__name__)
+
+
+def adapter_deadline(adapter_class: Any, parameters: Optional[Dict[str, Any]], node_timeout: Any) -> int:
+    """Seconds an adapter call may take in all: the step's "timeout" parameter, else the adapter
+    class's DEFAULT_TIMEOUT_SECONDS (300 unless it declares one), always under the step's own cap
+    (90% of it), so the call fails with its own error before the step is cut off."""
+    cap = max(1, math.floor(float(node_timeout or 300) * 0.9))
+    default = getattr(adapter_class, "DEFAULT_TIMEOUT_SECONDS", 300)
+    wanted = (parameters or {}).get("timeout")
+    try:
+        seconds = float(wanted) if wanted is not None else float(default)
+    except (TypeError, ValueError):
+        seconds = float(default)
+    return max(1, min(math.floor(seconds), cap))
+
 
 # Module-level cache for dry-run interceptor (Business+ only)
 _dry_run_interceptor = None
@@ -386,40 +404,50 @@ class BaseNode(ABC):
         if platform_paid:
             await ai_budget.check_budget(tenant_id)
 
+        # One deadline for the whole call (start, which may test the connection, and the request):
+        # httpx's own timeout is per phase, so a slow server could otherwise hold the step until
+        # its cap (Beast's ledger ingest, 13 Dec 2026).
+        deadline = adapter_deadline(adapter_class, self.config.parameters, self.config.timeout_seconds)
         adapter_config = AdapterConfig(
             name=adapter_id,
             category=AdapterCategory.AI,
             description=f"Adapter for {capability}",
             api_key=credentials.get("api_key"),
             credentials=credentials,
-            timeout_seconds=(self.config.parameters or {}).get("timeout", 300),
+            timeout_seconds=deadline,
         )
         adapter = adapter_class(adapter_config)
-        await adapter.start()
 
         try:
-            # The run's identity reaches the adapter here, from the runtime's
-            # context, so a tenant-scoped adapter never takes its tenant from a
-            # capability parameter a workflow definition could set.
-            run_context = {
-                key: (context or {}).get(key)
-                for key in ("tenant_id", "user_id", "execution_id", "workflow_id")
-                if (context or {}).get(key) is not None
-            }
-            run_context["node_id"] = self.config.id
-            request = AdapterRequest(
-                capability=capability, parameters=parameters, user_id=user_id,
-                context=run_context,
-            )
-            response = await adapter.handle_request(request)
-            if platform_paid:
-                await ai_budget.record_platform_spend(
-                    tenant_id, ai_budget.call_cost_usd(adapter_id, request, response))
+            async with asyncio.timeout(deadline):
+                await adapter.start()
+                # The run's identity reaches the adapter here, from the runtime's
+                # context, so a tenant-scoped adapter never takes its tenant from a
+                # capability parameter a workflow definition could set.
+                run_context = {
+                    key: (context or {}).get(key)
+                    for key in ("tenant_id", "user_id", "execution_id", "workflow_id")
+                    if (context or {}).get(key) is not None
+                }
+                run_context["node_id"] = self.config.id
+                request = AdapterRequest(
+                    capability=capability, parameters=parameters, user_id=user_id,
+                    context=run_context,
+                )
+                response = await adapter.handle_request(request)
+        except (TimeoutError, httpx.TimeoutException) as e:
+            # A step retries this only when it lists TIMEOUT: a timed-out write may have gone out.
+            raise AdapterCallError(f"{adapter_id}/{capability} timed out after {deadline}s", "TIMEOUT") from e
         finally:
             try:
                 await adapter.shutdown()
             except Exception:
                 pass
+
+        # Outside the deadline: an answer the platform paid for is always charged to the tenant.
+        if platform_paid:
+            await ai_budget.record_platform_spend(
+                tenant_id, ai_budget.call_cost_usd(adapter_id, request, response))
 
         if response.status == "error":
             raise AdapterCallError(f"Adapter error: {response.error}", response.error_code)

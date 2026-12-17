@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 class StripeAdapter(BaseAdapter):
     """Adapter for Stripe payment processing."""
 
+    # The whole call's deadline in an adapter step (nodes.base_node.adapter_deadline): the ledger
+    # ingest reads through this adapter every 15 minutes, and a read that hangs must not hold the run.
+    DEFAULT_TIMEOUT_SECONDS = 30
     LIST_EVENTS_MAX = 1000
     # What a person enters to connect it (a solution's Connections page renders these).
     CONNECTION_FIELDS = [

@@ -79,6 +79,10 @@ def _must_propagate(error: BaseException) -> bool:
 class BaseAdapter(ABC):
     """Base class for all adapters in AICtrlNet."""
 
+    # The whole call's deadline in an adapter step (nodes.base_node.adapter_deadline), held under
+    # the step's own cap. An adapter whose calls should fail sooner declares its own.
+    DEFAULT_TIMEOUT_SECONDS = 300
+
     # R-04 PHI egress guard. Model-provider adapters declare the providers the
     # CLASS can serve (static, so ai_process_node can filter registry classes
     # without instantiating them) and override _phi_provider() with the one
