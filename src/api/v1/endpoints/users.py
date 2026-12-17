@@ -9,7 +9,8 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from core.database import get_db
-from core.security import get_current_active_user, get_password_hash
+from core.published_credentials import hash_user_password
+from core.security import get_current_active_user
 from core.dependencies import EDITION_RANK, get_current_user_safe, require_superuser
 from core.tenant_context import writer_tenant
 from core.enforcement_dependency import enforce_user_limit
@@ -676,7 +677,7 @@ async def create_user(
         email=user_data.email,
         username=user_data.username or user_data.email.split("@")[0],
         full_name=user_data.full_name,
-        hashed_password=get_password_hash(user_data.password),
+        hashed_password=await hash_user_password(user_data.password),
         is_active=user_data.is_active if hasattr(user_data, 'is_active') else True,
         is_superuser=user_data.is_superuser if hasattr(user_data, 'is_superuser') else False,
         edition=edition,
@@ -741,7 +742,7 @@ async def update_user(
         update_data["edition"] = await _granted_edition(db, current_user, update_data["edition"])
     
     if "password" in update_data:
-        update_data["hashed_password"] = get_password_hash(update_data.pop("password"))
+        update_data["hashed_password"] = await hash_user_password(update_data.pop("password"))
     
     for field, value in update_data.items():
         # A null for a column that can't hold one (the users flags) leaves it as it was.

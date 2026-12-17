@@ -58,6 +58,10 @@ class AICtrlNetApp:
             # Initialize database
             await init_db()
             logger.info("Database initialized")
+            # [seed-accounts]: CRITICAL when a seed account with a published password is active
+            # (refuses to start under AICTRLNET_REFUSE_SEED_ACCOUNTS=true).
+            from core.seed_account_check import check_at_startup
+            await check_at_startup(self.settings)
 
             # Initialize default tenant (for self-hosted mode)
             try:

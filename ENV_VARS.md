@@ -18,7 +18,8 @@ ENVIRONMENT=production
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ENVIRONMENT` | `development` | Environment mode: `development`, `staging`, `production` |
+| `ENVIRONMENT` | `production` | Environment mode: `development`, `staging`, `production`. Unset counts as production; only `development`, `dev`, `local`, `test` or `ci` is a development stack |
+| `AICTRLNET_REFUSE_SEED_ACCOUNTS` | `false` | Outside development, every start logs `[seed-accounts]` CRITICAL for each active seed account (`dev@aictrlnet.com`, `admin@aictrlnet.com`, `test@example.com`, `staff1@`/`staff2@example.com`), and a background scan names active accounts whose password is one the repo publishes. `true` refuses to start while a seed account is active. Turn it on once a deployment's seed accounts are deactivated |
 | `DEBUG` | `false` | Enable debug mode (never in production) |
 | `LOG_LEVEL` | `INFO` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `AICTRLNET_EDITION` | `community` | Edition: `community`, `business`, `enterprise` |

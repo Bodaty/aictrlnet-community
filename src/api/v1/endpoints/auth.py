@@ -55,6 +55,7 @@ def _clear_login_attempts(key: str):
     _login_attempts.pop(key, None)
 
 from core.database import bind_session_tenant, get_db, get_session_maker
+from core.published_credentials import hash_user_password
 from core.security import (
     pwd_context,
     verify_password_async,
@@ -172,7 +173,7 @@ async def register(
     now = datetime.utcnow()
     trial_end = now + timedelta(days=settings.TRIAL_DAYS)
     user_id = str(uuid.uuid4())
-    hashed_password = await get_password_hash_async(user_data.password)
+    hashed_password = await hash_user_password(user_data.password)
     # Hosted: a tenant of its own, which the user administers. Self-hosted:
     # the default tenant, as before.
     tenant_id = await tenant_for_signup(
@@ -655,7 +656,7 @@ async def confirm_password_reset(
         )
     
     # Update password and invalidate all existing tokens
-    user.hashed_password = await get_password_hash_async(reset_data.new_password)
+    user.hashed_password = await hash_user_password(reset_data.new_password)
     user.token_version = (user.token_version or 0) + 1
     user.password_reset_token = None
     user.password_reset_expires = None
@@ -685,7 +686,7 @@ async def change_password(
         )
     
     # Update password and invalidate existing tokens
-    current_user.hashed_password = await get_password_hash_async(password_data.new_password)
+    current_user.hashed_password = await hash_user_password(password_data.new_password)
     current_user.token_version = (current_user.token_version or 0) + 1
     await db.commit()
 
