@@ -631,6 +631,7 @@ async def get_user(
         "id": str(user.id),
         "email": user.email,
         "name": user.full_name or user.username or user.email.split("@")[0],
+        "full_name": user.full_name,
         "username": user.username,
         "edition": user.edition,
         "roles": ["admin"] if user.is_superuser else ["user"],
@@ -741,8 +742,13 @@ async def update_user(
     if update_data.get("edition") is not None and update_data["edition"] != user.edition:
         update_data["edition"] = await _granted_edition(db, current_user, update_data["edition"])
     
+    # A new password or a deactivation ends every session the user holds, as the self-service
+    # reset and change do (auth.py): tokens carry token_version, and an old one no longer matches.
+    revoke = "password" in update_data or (update_data.get("is_active") is False and user.is_active)
     if "password" in update_data:
         update_data["hashed_password"] = await hash_user_password(update_data.pop("password"))
+        update_data["password_reset_token"] = None  # an outstanding reset link can't undo this one
+        update_data["password_reset_expires"] = None
     
     for field, value in update_data.items():
         # A null for a column that can't hold one (the users flags) leaves it as it was.
@@ -750,6 +756,8 @@ async def update_user(
             continue
         if hasattr(user, field):
             setattr(user, field, value)
+    if revoke:
+        user.token_version = (user.token_version or 0) + 1
 
     await db.commit()
     await db.refresh(user)
