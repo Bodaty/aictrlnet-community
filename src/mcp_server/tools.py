@@ -895,7 +895,7 @@ BUSINESS_TOOLS = [
                 "generation_mode": {
                     "type": "string",
                     "enum": ["python_code", "declarative_http"],
-                    "default": "python_code",
+                    "default": "declarative_http",
                 },
                 "idempotency_key": {"type": "string"},
             },
@@ -919,7 +919,7 @@ BUSINESS_TOOLS = [
                 "generation_mode": {
                     "type": "string",
                     "enum": ["python_code", "declarative_http"],
-                    "default": "python_code",
+                    "default": "declarative_http",
                 },
                 "idempotency_key": {"type": "string"},
             },

@@ -77,6 +77,36 @@ async def count_in_window(bucket: str, identifier: str, window_seconds: int) -> 
     return count
 
 
+async def window_count(bucket: str, identifier: str) -> int:
+    """The (bucket, identifier) window's current count, without counting this call.
+
+    The larger of the store's count and the per-process one, so attempts counted while
+    the store was down still hold when it comes back."""
+    key = f"ratelimit:{bucket}:{identifier or 'unknown'}"
+    stored = 0
+    try:
+        from core.cache import get_cache
+        cache = await get_cache()
+        stored = int(await cache.get(key) or 0)
+    except Exception as exc:
+        logger.warning("Rate-limit store unavailable for %s: %s", key, exc)
+    count, end = _memory_windows.get(key, (0, 0.0))
+    local = count if time.monotonic() < end else 0
+    return max(stored, local)
+
+
+async def clear_window(bucket: str, identifier: str) -> None:
+    """Forget the (bucket, identifier) window, in the store and in this process."""
+    key = f"ratelimit:{bucket}:{identifier or 'unknown'}"
+    _memory_windows.pop(key, None)
+    try:
+        from core.cache import get_cache
+        cache = await get_cache()
+        await cache.delete(key)
+    except Exception as exc:
+        logger.warning("Rate-limit store unavailable for %s: %s", key, exc)
+
+
 async def check_rate_limit(
     bucket: str,
     identifier: str,

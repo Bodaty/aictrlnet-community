@@ -1414,13 +1414,16 @@ async def _handle_generate_adapter(
         ) from exc
 
     svc = GeneratedAdapterService(db)
-    record = await svc.create_generated_adapter(
-        name=arguments["name"],
-        user_id=user_id,
-        description=arguments.get("description"),
-        generation_mode=arguments.get("generation_mode", "python_code"),
-        api_name=arguments["api_name"],
-    )
+    try:
+        record = await svc.create_generated_adapter(
+            name=arguments["name"],
+            user_id=user_id,
+            description=arguments.get("description"),
+            generation_mode=arguments.get("generation_mode", "declarative_http"),
+            api_name=arguments["api_name"],
+        )
+    except InvalidRequest as e:
+        raise ToolExecutionError(str(e)) from e
     adapter_id = record["id"]
 
     # The generation runs after this request returns: bind its session to this
@@ -1494,14 +1497,17 @@ async def _handle_self_extend(
     )
 
     adapter_svc = GeneratedAdapterService(db)
-    record = await adapter_svc.create_generated_adapter(
-        name=arguments["api_name"],
-        user_id=user_id,
-        description=f"Self-extended from research on '{arguments['api_name']}'",
-        generation_mode=arguments.get("generation_mode", "python_code"),
-        api_name=arguments["api_name"],
-        api_documentation_url=arguments.get("documentation_url"),
-    )
+    try:
+        record = await adapter_svc.create_generated_adapter(
+            name=arguments["api_name"],
+            user_id=user_id,
+            description=f"Self-extended from research on '{arguments['api_name']}'",
+            generation_mode=arguments.get("generation_mode", "declarative_http"),
+            api_name=arguments["api_name"],
+            api_documentation_url=arguments.get("documentation_url"),
+        )
+    except InvalidRequest as e:
+        raise ToolExecutionError(str(e)) from e
     adapter_id = record["id"]
 
     # The generation runs after this request returns: bind its session to this
@@ -1646,7 +1652,10 @@ async def _handle_approve_adapter(
         ) from exc
 
     svc = GeneratedAdapterService(db)
-    result = await svc.approve_adapter(arguments["adapter_id"], approved_by=user_id)
+    try:
+        result = await svc.approve_adapter(arguments["adapter_id"], approved_by=user_id)
+    except InvalidRequest as e:
+        raise ToolExecutionError(str(e)) from e
     if not result:
         raise ToolExecutionError(f"Adapter {arguments['adapter_id']} not found")
     return {

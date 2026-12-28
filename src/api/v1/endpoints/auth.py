@@ -11,48 +11,57 @@ from sqlalchemy import select
 from pydantic import BaseModel, EmailStr, Field
 import uuid
 import secrets
-import time
 
-# Simple in-memory login rate limiter
-# Tracks failed attempts per IP and per username
-_login_attempts: Dict[str, Tuple[int, float]] = {}  # key -> (count, first_attempt_time)
-_RATE_LIMIT_WINDOW = 300  # 5 minutes
-_RATE_LIMIT_MAX_ATTEMPTS = 10  # max failures before lockout
+# Login throttle, in the shared rate-limit store (Redis; a per-process window where there
+# is none), so every instance sees the same counts. Three windows of 15 minutes:
+# - account+address: 10 attempts. Reserved atomically before the password is checked, so a
+#   parallel burst can't get past it; a correct password clears it.
+# - account: 50 attempts from all addresses, reserved the same way: the backstop against
+#   guessing one account from a pool of addresses, high enough that locking a person out
+#   takes far more than a few tries from one place.
+# - address: 30 failures. Only failures count, so an office signing in from one address
+#   never trips it.
+_LOGIN_FAILURE_WINDOW = 900  # 15 minutes
+_LOGIN_FAILURE_LIMITS = {"ip": 30, "user": 50, "acctip": 10}
 
-
-def _check_login_rate_limit(key: str):
-    """Check if login attempts for this key are rate limited."""
-    now = time.time()
-    if key in _login_attempts:
-        count, first_time = _login_attempts[key]
-        if now - first_time > _RATE_LIMIT_WINDOW:
-            # Window expired, reset
-            del _login_attempts[key]
-        elif count >= _RATE_LIMIT_MAX_ATTEMPTS:
-            remaining = int(_RATE_LIMIT_WINDOW - (now - first_time))
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Too many login attempts. Try again in {remaining} seconds.",
-                headers={"Retry-After": str(remaining)}
-            )
+_TOO_MANY_LOGINS = "Too many failed sign-in attempts. Try again later."
 
 
-def _record_failed_login(key: str):
-    """Record a failed login attempt."""
-    now = time.time()
-    if key in _login_attempts:
-        count, first_time = _login_attempts[key]
-        if now - first_time > _RATE_LIMIT_WINDOW:
-            _login_attempts[key] = (1, now)
-        else:
-            _login_attempts[key] = (count + 1, first_time)
-    else:
-        _login_attempts[key] = (1, now)
+def _login_bucket(key: str) -> Tuple[str, str, int]:
+    kind, _, ident = key.partition(":")
+    return f"login_fail_{kind}", ident, _LOGIN_FAILURE_LIMITS.get(kind, 10)
 
 
-def _clear_login_attempts(key: str):
-    """Clear failed attempts on successful login."""
-    _login_attempts.pop(key, None)
+def _too_many_logins() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=_TOO_MANY_LOGINS,
+        headers={"Retry-After": str(_LOGIN_FAILURE_WINDOW)},
+    )
+
+
+async def _check_login_rate_limit(key: str):
+    """Refuse with 429 while this window is at its limit (counts nothing)."""
+    bucket, ident, limit = _login_bucket(key)
+    if await window_count(bucket, ident) >= limit:
+        raise _too_many_logins()
+
+
+async def _reserve_login_attempt(key: str):
+    """Count this attempt in the window, atomically, and refuse with 429 once it's over."""
+    bucket, ident, limit = _login_bucket(key)
+    if await count_in_window(bucket, ident, _LOGIN_FAILURE_WINDOW) > limit:
+        raise _too_many_logins()
+
+
+async def _record_failed_login(key: str):
+    bucket, ident, _ = _login_bucket(key)
+    await count_in_window(bucket, ident, _LOGIN_FAILURE_WINDOW)
+
+
+async def _clear_login_attempts(key: str):
+    bucket, ident, _ = _login_bucket(key)
+    await clear_window(bucket, ident)
 
 from core.database import bind_session_tenant, get_db, get_session_maker
 from core.published_credentials import hash_user_password
@@ -66,7 +75,7 @@ from core.security import (
 )
 from core.config import get_settings
 from core import auth_challenges
-from core.rate_limit import enforce_rate_limit, client_ip
+from core.rate_limit import clear_window, client_ip, count_in_window, enforce_rate_limit, window_count
 from core.tenant_binding import account_taken, bind_request_tenant, tenant_of_account, tenant_of_user
 from services.tenant_provisioning import tenant_for_signup
 
@@ -145,6 +154,11 @@ async def register(
     await enforce_rate_limit(
         "register_ip", ip, limit=20, window_seconds=3600,
         detail="Too many accounts created from this network. Please try again later.",
+    )
+    # Per address being signed up, so one inbox isn't sent confirmation after confirmation.
+    await enforce_rate_limit(
+        "register_email", (user_data.email or "").strip().lower(), limit=3, window_seconds=3600,
+        detail="Too many sign-up attempts for this email. Please try again later.",
     )
     await enforce_rate_limit(
         "register_global", "global", limit=200, window_seconds=3600,
@@ -330,9 +344,11 @@ async def login(
 ) -> LoginResponse:
     """Login and get access token - with MFA support."""
     # Rate limit check — by username and by IP
-    client_ip = request.client.host if request.client else "unknown"
-    _check_login_rate_limit(f"ip:{client_ip}")
-    _check_login_rate_limit(f"user:{form_data.username}")
+    login_ip = client_ip(request)
+    login_account = (form_data.username or "").strip().lower()
+    await _check_login_rate_limit(f"ip:{login_ip}")
+    await _reserve_login_attempt(f"acctip:{login_account}|{login_ip}")
+    await _reserve_login_attempt(f"user:{login_account}")
 
     await _bind_tenant(db, await _account_tenant(form_data.username))
 
@@ -350,14 +366,18 @@ async def login(
     # and the same 401, so neither the response nor its timing tells them apart.
     password_ok = await _password_matches(form_data.password, _password_hash(user))  # always runs
     if not user or not password_ok:
-        _record_failed_login(f"ip:{client_ip}")
-        _record_failed_login(f"user:{form_data.username}")
+        await _record_failed_login(f"ip:{login_ip}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
     
+    # The right password clears its account's windows (MFA, if on, follows), never its
+    # address's: signing in to one's own account must not reset the guesses made from there.
+    await _clear_login_attempts(f"acctip:{login_account}|{login_ip}")
+    await _clear_login_attempts(f"user:{login_account}")
+
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -434,9 +454,6 @@ async def login(
         "token_version": user.token_version or 0,
     })
     
-    # Clear rate limit on successful login
-    _clear_login_attempts(f"ip:{client_ip}")
-    _clear_login_attempts(f"user:{form_data.username}")
 
     return LoginResponse(
         access_token=access_token,
@@ -566,7 +583,7 @@ async def request_password_reset(
     # multi-instance; per-process window without Redis). Stops flooding a mailbox / farming valid tokens.
     ip = client_ip(request)
     await enforce_rate_limit("pwreset_req_ip", ip, limit=10, window_seconds=3600)
-    await enforce_rate_limit("pwreset_req_email", reset_request.email, limit=5, window_seconds=3600)
+    await enforce_rate_limit("pwreset_req_email", (reset_request.email or "").strip().lower(), limit=5, window_seconds=3600)
 
     # The request has no tenant; the account's own tenant holds its row (and
     # so the token). Unknown and known accounts take the same lookups.
