@@ -224,6 +224,10 @@ async def get_current_user(
     token_version = payload.get("token_version")
     if token_version is not None and token_version != (user.token_version or 0):
         raise credentials_exception
+    # A deactivated account's token signs nothing in, whichever dependency a route uses
+    # (get_current_active_user answered this; a route on get_current_user alone did not).
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
 
     return user
 

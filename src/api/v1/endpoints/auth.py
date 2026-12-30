@@ -938,10 +938,13 @@ async def complete_forced_mfa_enrollment(
     )
     session_data = await _forced_enrollment_session(request.session_token, db)
     service = MFAService(db)
+    user = await service.get_user(session_data["user_id"])
+    # Deactivated after the password step: the sign-in can't finish.
+    if not user or not user.is_active:
+        raise HTTPException(401, "Sign-in session expired. Please log in again.")
     result = await service.complete_mfa_enrollment(session_data["user_id"], request.code)
 
     settings = get_settings()
-    user = await service.get_user(session_data["user_id"])
     access_token = create_access_token(
         data={
             "sub": session_data["user_id"],
@@ -1005,6 +1008,9 @@ async def verify_mfa_login(
     # Generate final JWT token
     settings = get_settings()
     user = await service.get_user(session_data["user_id"])
+    # Deactivated after the password step: the sign-in can't finish.
+    if not user or not user.is_active:
+        raise HTTPException(401, "MFA session expired. Please log in again to get a new verification code.")
     access_token = create_access_token(
         data={
             "sub": session_data["user_id"],
